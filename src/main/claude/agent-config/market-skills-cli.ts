@@ -4,8 +4,6 @@ import { stripVTControlCharacters } from 'node:util'
 
 import { app, utilityProcess } from 'electron'
 
-import type { MarketSkill } from '@/shared/rpc'
-
 import { claudeSkillsDir } from './skills'
 
 const SOURCE_FILE = '.clotho-market-source.json'
@@ -76,26 +74,6 @@ function runSkills(args: string[], staging?: string): Promise<string> {
       else reject(new Error(stripVTControlCharacters(stderr).trim() || 'The skills command failed'))
     })
   })
-}
-
-export async function findMarketSkills(query: string): Promise<MarketSkill[]> {
-  const term = query.trim()
-  if (!term) return []
-  // The CLI also inspects --help/-h before parsing the option terminator.
-  const argument = ['--help', '-h'].includes(term) ? ' ' + term : term
-  const output = await runSkills(['find', '--', argument])
-  if (/^No skills found for "/m.test(output)) return []
-  const rows: MarketSkill[] = []
-  const lines = output.split(/\r?\n/)
-  for (let i = 1; i < lines.length; i++) {
-    if (!lines[i].startsWith('└ https://skills.sh/')) continue
-    const match = /^(\S+)@(.+?)(?: (\d+(?:\.\d+)?[KM]?) installs?)?$/.exec(lines[i - 1])
-    if (!match) throw new Error('Unexpected skills search result')
-    const [, source, name, installs] = match
-    rows.push({ source, name, installs: installs ?? '', url: lines[i].slice('└ '.length).trim() })
-  }
-  if (!rows.length) throw new Error('Unexpected skills search output')
-  return rows
 }
 
 export async function readMarketSkillSource(name: string): Promise<string | undefined> {

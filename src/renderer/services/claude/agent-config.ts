@@ -8,7 +8,7 @@ import type {
   AgentSubagentConfig,
   AgentWorkflowInfo,
   PluginDirectoryMode,
-  PublishedSkillChart,
+  SkillDirectoryMode,
 } from '@/shared/rpc'
 
 import { requestFromDesktop } from '../desktop/client'
@@ -58,12 +58,8 @@ export function deleteAgentHookGroup(event: string) {
   return requestFromDesktop('agentDeleteHookGroup', { event })
 }
 
-export function getPublishedSkillBoard(chart: PublishedSkillChart, cachedOnly: boolean) {
-  return requestFromDesktop('agentGetPublishedSkillBoard', { chart, cachedOnly })
-}
-
-export function findMarketSkills(query: string) {
-  return requestFromDesktop('agentFindMarketSkills', { query })
+export function getAgentSkillDirectory(mode: SkillDirectoryMode) {
+  return requestFromDesktop('agentGetSkillDirectory', { mode })
 }
 
 export function installMarketSkill(source: string, name: string) {

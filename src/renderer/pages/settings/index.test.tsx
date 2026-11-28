@@ -10,6 +10,7 @@ import type { AppPreferences } from '@/shared/rpc'
 import { useCatalogCache } from '../../components/marketplace/catalog-cache'
 import { Extensions } from '../../components/marketplace/extensions'
 import { useSettingsDetailStore } from '../../components/marketplace/settings-detail-store'
+import { useSkillCatalogCache } from '../../components/marketplace/skill-catalog-cache'
 import { ThemeProvider } from '../../components/theme-provider'
 import { LanguageProvider } from '../../i18n/language-provider'
 import { appI18n } from '../../i18n/runtime'
@@ -52,6 +53,8 @@ describe('SettingsPage', () => {
     savedPreferences = []
     useCatalogCache.setState(useCatalogCache.getInitialState(), true)
     vi.spyOn(agentConfig, 'getAgentPluginDirectory').mockResolvedValue([])
+    vi.spyOn(agentConfig, 'getAgentSkillDirectory').mockResolvedValue([])
+    useSkillCatalogCache.setState(useSkillCatalogCache.getInitialState(), true)
     vi.spyOn(agentConfig, 'readLocalPluginCatalog').mockResolvedValue(null)
     useSettingsDetailStore.setState({ view: { kind: 'list' }, isDirty: false, leaf: '' })
     await initializeAppSettings({
@@ -224,15 +227,15 @@ describe('SettingsPage', () => {
       disabledSkills: [],
       disabledMcpServers: [],
     })
-    const item = { name: 'formatter', source: 'acme/tools', installs: '12' }
+    const item = {
+      id: 'acme/tools/formatter',
+      name: 'formatter',
+      source: 'acme/tools',
+      installs: 12000,
+      category: 'utilities',
+    }
     let installed = false
-    vi.spyOn(agentConfig, 'getPublishedSkillBoard').mockImplementation(async (chart) => ({
-      syncedAt: 1,
-      rows:
-        chart === 'best-100'
-          ? [{ ...item, rank: 1, metric: 'score', value: '80', installable: true }]
-          : [],
-    }))
+    vi.mocked(agentConfig.getAgentSkillDirectory).mockResolvedValue([item])
     vi.spyOn(agentConfig, 'listAgentSkills').mockImplementation(async () =>
       installed ? [{ name: item.name, description: 'Installed from acme/tools' }] : [],
     )
@@ -246,7 +249,7 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('button', { name: '打开技能市场' }))
     expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.getByRole('button', { name: '技能', current: 'page' })).toBeVisible()
-    await user.click(await screen.findByRole('button', { name: /安装 formatter/ }))
+    await user.click((await screen.findAllByRole('button', { name: /安装 formatter/ }))[0])
     await user.click(screen.getByTestId('settings-breadcrumb-root'))
 
     expect(await screen.findByText('Installed from acme/tools')).toBeVisible()

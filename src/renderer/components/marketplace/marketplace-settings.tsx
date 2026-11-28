@@ -49,7 +49,7 @@ export function MarketplaceSettings({
             marketSkill={view.sub.marketSkill}
           />
         ) : (
-          <SkillMarketplace />
+          <SkillMarketplace key={view.file} toolbar={sectionToolbar} isActive={isActive} />
         )
     }
     if (view.page === 'install' && view.file)
@@ -76,7 +76,7 @@ export function MarketplaceSettings({
 
   if (hideTabs)
     return initialTab === 'skills' ? (
-      <SkillMarketplace />
+      <SkillMarketplace isActive={isActive} />
     ) : (
       <InstallPluginPage isActive={isActive} />
     )
@@ -115,7 +115,10 @@ export function MarketplaceSettings({
           />
         </TabsContent>
         <TabsContent value="skills">
-          <SkillMarketplace toolbar={tab === 'skills' ? toolbar : null} />
+          <SkillMarketplace
+            toolbar={tab === 'skills' ? toolbar : null}
+            isActive={isActive && tab === 'skills'}
+          />
         </TabsContent>
         <TabsContent value="marketplaces">
           <MarketplaceListPage toolbar={tab === 'marketplaces' ? toolbar : null} />

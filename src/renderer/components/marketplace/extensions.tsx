@@ -72,7 +72,7 @@ function ExtensionsContent({ isActive }: { isActive: boolean }) {
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
-          {page === 'install-section' && !view.sub && (
+          {(page === 'install-section' || page === 'skill-section') && !view.sub && (
             <div
               className="app-region-no-drag ml-auto flex min-w-0 items-center gap-1 pl-3"
               ref={setSectionToolbar}

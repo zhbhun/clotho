@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { findMarketSkills, installMarketSkill, readMarketSkillSource } from './market-skills-cli'
+import { installMarketSkill, readMarketSkillSource } from './market-skills-cli'
 
 const { fork } = vi.hoisted(() => ({ fork: vi.fn() }))
 vi.mock('electron', () => ({ app: { getAppPath: () => '/app' }, utilityProcess: { fork } }))
@@ -46,41 +46,6 @@ function runFixture(response: (args: string[], cwd: string) => string | Promise<
     return child
   })
 }
-
-it('passes option-like queries as data and preserves CLI result order, names and formatted counts', async () => {
-  runFixture((args) => {
-    expect(args).toEqual(['find', '--', '--owner'])
-    return [
-      'Install with npx skills add <owner/repo@skill>',
-      'acme/skills@react:components 52.1K installs',
-      '└ https://skills.sh/acme/skills/reactcomponents',
-      'Partial matches (some terms of "--owner"):',
-      'example.org@Second skill',
-      '└ https://skills.sh/example.org/second-skill',
-    ].join('\n')
-  })
-  await expect(findMarketSkills('--owner')).resolves.toEqual([
-    {
-      source: 'acme/skills',
-      name: 'react:components',
-      installs: '52.1K',
-      url: 'https://skills.sh/acme/skills/reactcomponents',
-    },
-    {
-      source: 'example.org',
-      name: 'Second skill',
-      installs: '',
-      url: 'https://skills.sh/example.org/second-skill',
-    },
-  ])
-})
-
-it('distinguishes empty results from an incompatible output format', async () => {
-  runFixture(() => 'No skills found for "missing"')
-  await expect(findMarketSkills('missing')).resolves.toEqual([])
-  runFixture(() => 'unexpected output')
-  await expect(findMarketSkills('missing')).rejects.toThrow('Unexpected skills search output')
-})
 
 it('coalesces installations, verifies one exact result, and protects other sources with the same directory name', async () => {
   runFixture(async (args, cwd) => {

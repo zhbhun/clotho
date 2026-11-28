@@ -1,3 +1,4 @@
+import { CATALOG_CATEGORIES, type CatalogCategory } from './catalog-categories'
 import { type CatalogEntry, orderCatalog } from './install-catalog'
 import pluginAliases from './plugin-aliases.json'
 
@@ -13,25 +14,6 @@ function hasInstallCount(
     entry.installCount >= 0
   )
 }
-
-export const PLUGIN_CATEGORIES = [
-  'app-plugins',
-  'developer-tools',
-  'utilities',
-  'productivity',
-  'creativity',
-  'data-analytics',
-  'security',
-  'finance',
-  'business',
-  'education',
-  'research',
-  'healthcare',
-  'travel',
-  'other',
-] as const
-
-type PluginCategory = (typeof PLUGIN_CATEGORIES)[number]
 
 /** The remote directory owns recommendations; local Claude data supplies counts and custom markets. */
 export function mergePluginCatalog(
@@ -62,7 +44,7 @@ export type CatalogSection = {
   previewLimit: number
 } & (
   | { kind: 'popular'; id: 'popular' }
-  | { kind: 'category'; id: string; category: PluginCategory }
+  | { kind: 'category'; id: string; category: CatalogCategory }
   | { kind: 'marketplace'; id: string; marketplaceName: string }
 )
 
@@ -86,7 +68,7 @@ export function catalogSections(entries: CatalogEntry[]): CatalogSection[] {
       continue
     }
     if (!category) continue
-    const categoryId = (PLUGIN_CATEGORIES as readonly string[]).includes(category)
+    const categoryId = (CATALOG_CATEGORIES as readonly string[]).includes(category)
       ? category
       : 'other'
     const group = categories.get(categoryId) ?? []
@@ -106,7 +88,7 @@ export function catalogSections(entries: CatalogEntry[]): CatalogSection[] {
   if (popular.length) {
     sections.push({ kind: 'popular', id: 'popular', entries: popular, previewLimit: 10 })
   }
-  for (const category of PLUGIN_CATEGORIES) {
+  for (const category of CATALOG_CATEGORIES) {
     const group = categories.get(category)
     if (group?.length) {
       sections.push({

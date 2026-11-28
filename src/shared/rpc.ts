@@ -277,33 +277,16 @@ export interface MarketSkill {
   description?: string
   source: string
   name: string
-  installs: string
+  installs: string | number
   url?: string
 }
 
-export const PUBLISHED_SKILL_CHARTS = [
-  'best-100',
-  'top-installs',
-  'trending-7d',
-  'social-buzz',
-  'most-active',
-  'official-100',
-  'top-repos',
-  'rising-stars',
-] as const
-export type PublishedSkillChart = (typeof PUBLISHED_SKILL_CHARTS)[number]
-export type SkillChartMetric =
-  'score' | 'installs' | 'downloads' | 'growth' | 'trendRank' | 'buzz' | 'updated' | 'stars' | 'age'
-export interface PublishedSkillRow extends MarketSkill {
-  rank: number
-  installable: boolean
-  metric: SkillChartMetric
-  value: string
+export interface SkillDirectoryEntry extends MarketSkill {
+  id: string
+  category: string
+  installs: number
 }
-export interface PublishedSkillBoard {
-  syncedAt: number
-  rows: PublishedSkillRow[]
-}
+export type SkillDirectoryMode = 'cache' | 'prefetch' | 'refresh'
 
 export interface AgentSkillInfo {
   marketSource?: string
@@ -1466,13 +1449,9 @@ export type DesktopRPC = {
         params: { event: string }
         response: void
       }
-      agentGetPublishedSkillBoard: {
-        params: { chart: PublishedSkillChart; cachedOnly: boolean }
-        response: PublishedSkillBoard | null
-      }
-      agentFindMarketSkills: {
-        params: { query: string }
-        response: MarketSkill[]
+      agentGetSkillDirectory: {
+        params: { mode: SkillDirectoryMode }
+        response: SkillDirectoryEntry[] | null
       }
       agentInstallMarketSkill: {
         params: { source: string; name: string }

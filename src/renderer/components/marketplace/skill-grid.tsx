@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/shadcn/badge'
 import { Button } from '@/shadcn/button'
 import { Spinner } from '@/shadcn/spinner'
-import type { MarketSkill, PublishedSkillRow } from '@/shared/rpc'
+import type { MarketSkill, SkillDirectoryEntry } from '@/shared/rpc'
 
 import { requestFromDesktop } from '../../services/desktop/client'
 import { PluginAvatar } from './plugin-avatar'
@@ -46,7 +46,8 @@ export function ExternalLink({
 }
 
 export interface SkillGridProps {
-  rows: (MarketSkill | PublishedSkillRow)[]
+  rows: SkillDirectoryEntry[]
+  ranks?: Map<string, number>
   installedSources: Map<string, string | undefined>
   pending: Set<string>
   onInstall: (skill: MarketSkill) => Promise<void>
@@ -56,6 +57,7 @@ export interface SkillGridProps {
 
 export function SkillGrid({
   rows,
+  ranks,
   installedSources,
   pending,
   onInstall,
@@ -67,61 +69,37 @@ export function SkillGrid({
     <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-6 gap-y-1 max-lg:grid-cols-1">
       {rows.map((skill) => {
         const { source, name, installs } = skill
-        const entry = 'metric' in skill ? skill : undefined
         const directory = directoryName(name)
         const installed = installedSources.get(directory)?.toLowerCase() === source.toLowerCase()
         const nameInUse = installedSources.has(directory)
-        const isRepo = entry?.metric === 'stars'
         return (
           <div
             className="flex min-w-0 cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-muted/50"
-            onClick={
-              isRepo
-                ? undefined
-                : () =>
-                    onOpen(
-                      directory,
-                      installed || (nameInUse && !installedSources.get(directory))
-                        ? undefined
-                        : skill,
-                    )
+            onClick={() =>
+              onOpen(
+                directory,
+                installed || (nameInUse && !installedSources.get(directory)) ? undefined : skill,
+              )
             }
             data-skill-tile
-            key={source + '@' + name}
+            key={skill.id}
           >
-            <PluginAvatar name={name} rank={entry?.rank} />
+            <PluginAvatar name={name} rank={ranks?.get(skill.id)} />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="truncate text-sm font-medium">
-                {isRepo && skill.url ? <ExternalLink href={skill.url}>{name}</ExternalLink> : name}
-              </div>
+              <div className="truncate text-sm font-medium">{name}</div>
               <div className="flex items-center gap-2 text-[11px] tabular-nums text-foreground-subtlest">
                 <span className="truncate">{source}</span>
-                {entry?.value && (
-                  <span className="shrink-0">
-                    {t(`settings.agent.skillMarket.metric.${entry.metric}`, {
-                      value: /^-?\d+(?:\.\d+)?$/.test(entry.value)
-                        ? Number(entry.value).toLocaleString(i18n.language)
-                        : entry.value,
-                    })}
-                  </span>
-                )}
-                {installs && (
-                  <>
-                    <span aria-hidden className="text-foreground-subtlest/50">
-                      |
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      <Download className="size-3" />
-                      {/^\d+$/.test(installs)
-                        ? Number(installs).toLocaleString(i18n.language)
-                        : installs}
-                    </span>
-                  </>
-                )}
+                <span aria-hidden className="text-foreground-subtlest/50">
+                  |
+                </span>
+                <span className="flex shrink-0 items-center gap-1">
+                  <Download className="size-3" />
+                  {installs.toLocaleString(i18n.language)}
+                </span>
               </div>
             </div>
             <div className="shrink-0" onClick={(event) => event.stopPropagation()}>
-              {entry && !entry.installable ? null : installed ? (
+              {installed ? (
                 <Badge variant="secondary">{t('settings.agent.plugins.installed')}</Badge>
               ) : nameInUse ? (
                 <SkillActions

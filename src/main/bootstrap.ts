@@ -16,13 +16,9 @@ import { createAppWindows } from './app-windows'
 import { type ApplicationWindowItem, applicationMenuItems } from './application-menu'
 import { createClaudeDesktopService } from './claude-service'
 import { readLocalPluginCatalog } from './claude/agent-config/local-plugin-catalog'
-import {
-  findMarketSkills,
-  installMarketSkill,
-  readMarketSkillSource,
-} from './claude/agent-config/market-skills-cli'
+import { installMarketSkill, readMarketSkillSource } from './claude/agent-config/market-skills-cli'
 import { getPluginDirectory } from './claude/agent-config/plugin-directory'
-import { getPublishedSkillBoard } from './claude/agent-config/published-skill-board'
+import { getSkillDirectory } from './claude/agent-config/skill-directory'
 import { resetAvailableSubagents } from './claude/agent-config/supported-agents'
 import { loadAttachmentFiles } from './claude/attachments'
 import { createModelProxy } from './claude/model-proxy'
@@ -528,9 +524,7 @@ export async function bootstrap() {
         agentListHookGroups: () => service.listAgentHookGroups(),
         agentSaveHookGroup: (params) => service.saveAgentHookGroup(params),
         agentDeleteHookGroup: (params) => service.deleteAgentHookGroup(params),
-        agentGetPublishedSkillBoard: ({ chart, cachedOnly }) =>
-          getPublishedSkillBoard(app.getPath('userData'), chart, cachedOnly),
-        agentFindMarketSkills: ({ query }) => findMarketSkills(query),
+        agentGetSkillDirectory: ({ mode }) => getSkillDirectory(mode),
         agentInstallMarketSkill: ({ source, name }) => installMarketSkill(source, name),
         agentListSkills: async () =>
           Promise.all(

@@ -61,15 +61,32 @@
     }
 
     table {
-      @apply w-full border-collapse;
+      @apply w-full border-separate border-spacing-0 overflow-hidden rounded-lg border border-border;
+      --markdown-table-border-width: 1px;
+      border-width: var(--markdown-table-border-width);
+
+      tr > :last-child {
+        border-right-width: 0;
+      }
+
+      > :last-child > tr:last-child > :is(th, td) {
+        border-bottom-width: 0;
+      }
+    }
+
+    th,
+    td {
+      @apply border-border;
+      border-right-width: var(--markdown-table-border-width);
+      border-bottom-width: var(--markdown-table-border-width);
     }
 
     th {
-      @apply border border-border bg-chat-reply px-3 py-2 text-left font-medium;
+      @apply bg-chat-reply px-3 py-2 text-left font-medium;
     }
 
     td {
-      @apply border border-border px-3 py-2;
+      @apply px-3 py-2;
     }
 
     hr {
@@ -98,8 +115,8 @@
   }
 
   @media (min-resolution: 2dppx) {
-    .conversation-content .markdown-body :is(th, td) {
-      border-width: 0.5px;
+    .conversation-content .markdown-body table {
+      --markdown-table-border-width: 0.5px;
     }
   }
 

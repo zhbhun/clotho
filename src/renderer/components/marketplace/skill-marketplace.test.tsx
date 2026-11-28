@@ -2,259 +2,240 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MarketSkill, PublishedSkillBoard } from '@/shared/rpc'
+import type { SkillDirectoryEntry } from '@/shared/rpc'
 
 import { appI18n } from '../../i18n/runtime'
 import * as api from '../../services/claude/agent-config'
-import { requestFromDesktop } from '../../services/desktop/client'
 import { ShortcutRuntimeProvider, shortcutRuntime } from '../../services/shortcuts/runtime'
 import { useSettingsDetailStore } from './settings-detail-store'
+import { useSkillCatalogCache } from './skill-catalog-cache'
 import { SkillMarketplace } from './skill-marketplace'
 
 vi.mock('../../services/claude/agent-config', () => ({
   deleteAgentSkill: vi.fn(),
-  getPublishedSkillBoard: vi.fn(),
-  findMarketSkills: vi.fn(),
+  getAgentSkillDirectory: vi.fn(),
   installMarketSkill: vi.fn(),
   listAgentSkills: vi.fn(),
 }))
-vi.mock('../../services/desktop/client', () => ({ requestFromDesktop: vi.fn() }))
 const mock = vi.mocked(api)
-const ranked = {
+const ranked: SkillDirectoryEntry = {
+  id: 'maker/ranked/ranked',
   name: 'ranked',
   source: 'maker/ranked',
-  installs: '4000',
+  installs: 40000,
+  category: 'developer-tools',
   url: 'https://skills.sh/maker/ranked/ranked',
 }
-const offList = {
+const calendar: SkillDirectoryEntry = {
+  id: 'example/calendar/calendar-helper',
   name: 'calendar:helper',
   source: 'example/calendar',
-  installs: '2.5K',
-  url: 'https://skills.sh/example/calendar/calendar-helper',
+  installs: 12500,
+  category: 'productivity',
 }
-const snapshot: PublishedSkillBoard = {
-  syncedAt: 1000,
-  rows: [{ ...ranked, rank: 1, metric: 'score', value: '80', installable: true }],
-}
+
 beforeEach(async () => {
   await appI18n.changeLanguage('en')
   vi.resetAllMocks()
+  useSkillCatalogCache.setState(useSkillCatalogCache.getInitialState(), true)
   useSettingsDetailStore.setState({ view: { kind: 'list' }, leaf: '', subLeaf: '' })
-  mock.getPublishedSkillBoard.mockImplementation(async (chart) =>
-    chart === 'best-100' ? snapshot : { syncedAt: 1000, rows: [] },
-  )
+  mock.getAgentSkillDirectory.mockResolvedValue([ranked, calendar])
   mock.listAgentSkills.mockResolvedValue([])
 })
 
-function renderMarket() {
+function renderMarket(isActive = true) {
   return render(
     <ShortcutRuntimeProvider runtime={shortcutRuntime}>
-      <SkillMarketplace />
+      <SkillMarketplace isActive={isActive} />
     </ShortcutRuntimeProvider>,
   )
 }
-
 function search(value: string) {
   fireEvent.change(screen.getByRole('searchbox'), { target: { value } })
 }
 
 describe('SkillMarketplace', () => {
-  it('previews ten per chart with avatar rank badges and opens the full chart', async () => {
-    mock.getPublishedSkillBoard.mockImplementation(async () => ({
-      syncedAt: 1000,
-      rows: Array.from({ length: 12 }, (_, index) => ({
-        ...snapshot.rows[0],
+  it('previews ten per section, ranks only Popular and opens the full category', async () => {
+    mock.getAgentSkillDirectory.mockResolvedValue(
+      Array.from({ length: 12 }, (_, index) => ({
+        ...ranked,
+        id: `maker/ranked/skill-${index}`,
         name: `skill-${index}`,
-        rank: index + 1,
+        installs: 20000 + index,
       })),
-    }))
+    )
     const user = userEvent.setup()
     const view = renderMarket()
-    await screen.findAllByText('skill-0')
-    const charts = [...view.container.querySelectorAll('[data-skill-chart]')]
-    expect(charts).toHaveLength(8)
-    for (const chart of charts) {
-      expect(chart.querySelectorAll('[data-skill-tile]')).toHaveLength(10)
-      const tile = chart.querySelector('[data-skill-tile]')!
-      expect(tile.children[0].querySelector('[data-avatar-rank]')).toHaveTextContent('1')
-    }
-    await user.click(within(charts[1] as HTMLElement).getByRole('heading'))
+    await screen.findAllByText('skill-11')
+    const sections = [...view.container.querySelectorAll<HTMLElement>('[data-skill-section]')]
+    expect(sections.map((section) => section.dataset.skillSection)).toEqual([
+      'popular',
+      'category:developer-tools',
+    ])
+    for (const section of sections)
+      expect(section.querySelectorAll('[data-skill-tile]')).toHaveLength(10)
+    expect(sections[0].querySelector('[data-avatar-rank]')).toHaveTextContent('1')
+    expect(sections[1].querySelector('[data-avatar-rank]')).toBeNull()
+    expect(within(sections[0]).getByText('20,011')).toBeInTheDocument()
+    await user.click(within(sections[1]).getByRole('heading'))
     expect(useSettingsDetailStore.getState().view).toMatchObject({
       page: 'skill-section',
-      file: 'top-installs',
+      file: 'category:developer-tools',
     })
-    expect(view.container.querySelectorAll('[data-skill-chart]')).toHaveLength(1)
     expect(view.container.querySelectorAll('[data-skill-tile]')).toHaveLength(12)
+    expect(screen.getByRole('heading', { level: 1, name: 'Developer Tools' })).toBeInTheDocument()
     act(() => useSettingsDetailStore.getState().requestLeave())
-    expect(view.container.querySelectorAll('[data-skill-chart]')).toHaveLength(8)
+    expect(view.container.querySelectorAll('[data-skill-section]')).toHaveLength(2)
   })
 
-  it('shows other charts when one board fails and shares installation state between groups', async () => {
-    mock.getPublishedSkillBoard.mockImplementation(async (chart) => {
-      if (chart === 'top-repos') throw new Error('offline')
-      return snapshot
+  it('searches cached names and repositories without issuing a search request', async () => {
+    renderMarket()
+    await screen.findAllByText('ranked')
+    const calls = mock.getAgentSkillDirectory.mock.calls.length
+    search('CALENDAR')
+    expect(screen.getByText('calendar:helper')).toBeInTheDocument()
+    expect(screen.queryByText('ranked')).toBeNull()
+    search('maker/ranked')
+    expect(screen.getByText('ranked')).toBeInTheDocument()
+    search('excluded-plugin-skill')
+    expect(screen.getByText('No results returned')).toBeInTheDocument()
+    search('')
+    expect(screen.getAllByText('ranked')).toHaveLength(2)
+    expect(mock.getAgentSkillDirectory).toHaveBeenCalledTimes(calls)
+  })
+
+  it('shows cached Popular and categories together and retains them offline', async () => {
+    let fail!: (error: Error) => void
+    mock.getAgentSkillDirectory.mockImplementation(async (mode) =>
+      mode === 'cache'
+        ? [ranked, calendar]
+        : new Promise((_, reject) => {
+            fail = reject
+          }),
+    )
+    renderMarket()
+    expect(await screen.findByRole('heading', { name: 'Popular' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Productivity' })).toBeInTheDocument()
+    await act(async () => fail(new Error('offline')))
+    expect(screen.getAllByText('ranked')).toHaveLength(2)
+    expect(screen.getByText('Could not update the skill catalog')).toBeInTheDocument()
+    mock.getAgentSkillDirectory.mockResolvedValue([calendar])
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText('ranked')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('Could not update the skill catalog')).toBeNull())
+  })
+
+  it('offers retry when no cache exists and the download fails', async () => {
+    mock.getAgentSkillDirectory.mockImplementation(async (mode) => {
+      if (mode === 'cache') return null
+      throw new Error('offline')
     })
+    renderMarket()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    mock.getAgentSkillDirectory.mockResolvedValue([ranked])
+    fireEvent.click(retry)
+    expect(await screen.findByRole('heading', { name: 'Popular' })).toBeInTheDocument()
+  })
+
+  it('shares installation state between Popular and categories', async () => {
     mock.installMarketSkill.mockResolvedValue(undefined)
     renderMarket()
     const buttons = await screen.findAllByRole('button', { name: /Install ranked/ })
-    expect(buttons).toHaveLength(7)
     fireEvent.click(buttons[0])
-    await waitFor(() => expect(screen.getAllByText('Installed')).toHaveLength(7))
-    expect(mock.installMarketSkill).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('Rankings unavailable')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText('Installed')).toHaveLength(2))
+    expect(mock.installMarketSkill).toHaveBeenCalledExactlyOnceWith(ranked.source, ranked.name)
   })
 
-  it('returns local skill details to their originating chart', async () => {
+  it('returns local skill details to their originating category', async () => {
     mock.listAgentSkills.mockResolvedValue([{ name: 'ranked', description: '' }])
     const user = userEvent.setup()
-    renderMarket()
-    const menu = await screen.findByRole('button', { name: /More actions/ })
-    await user.click(menu)
+    const view = renderMarket()
+    await screen.findAllByText('ranked')
+    const category = view.container.querySelector<HTMLElement>(
+      '[data-skill-section="category:developer-tools"]',
+    )!
+    await user.click(within(category).getByRole('button', { name: /More actions/ }))
     await user.click(await screen.findByRole('menuitem', { name: 'Open' }))
     expect(useSettingsDetailStore.getState().view).toMatchObject({
       page: 'skill-section',
-      file: 'best-100',
+      file: 'category:developer-tools',
       sub: { page: 'skill-detail', file: 'ranked' },
     })
     act(() => useSettingsDetailStore.getState().requestLeave())
     expect(useSettingsDetailStore.getState().view).toMatchObject({
       page: 'skill-section',
-      file: 'best-100',
       sub: null,
     })
   })
 
-  it('keeps repository rankings separate from global installable search results', async () => {
-    mock.getPublishedSkillBoard.mockImplementation(async (chart) => ({
-      syncedAt: 1000,
-      rows:
-        chart === 'top-repos'
-          ? [
-              {
-                rank: 1,
-                name: 'example',
-                source: 'GitHub',
-                metric: 'stars',
-                value: '1200',
-                installable: false,
-                installs: '',
-              },
-            ]
-          : [],
-    }))
-    mock.findMarketSkills.mockResolvedValue([offList])
+  it('opens remote details from Popular and search without installing', async () => {
     renderMarket()
-    expect(screen.queryByRole('combobox')).toBeNull()
-    expect(screen.getByRole('heading', { name: 'Official 100' })).toBeInTheDocument()
-    expect(await screen.findByText('1,200 stars')).toBeInTheDocument()
-    expect(mock.getPublishedSkillBoard).toHaveBeenCalledWith('top-repos', false)
-    expect(screen.queryByRole('button', { name: /Install example/ })).not.toBeInTheDocument()
+    fireEvent.click((await screen.findAllByText('ranked'))[0])
+    expect(useSettingsDetailStore.getState().view).toMatchObject({
+      page: 'skill-section',
+      file: 'popular',
+      sub: { marketSkill: ranked },
+    })
+    act(() => useSettingsDetailStore.getState().backToList())
     search('calendar')
-    expect(await screen.findByRole('button', { name: /Install calendar:helper/ })).toBeEnabled()
-    search('')
-    expect(await screen.findByText('1,200 stars')).toBeInTheDocument()
-  })
-
-  it('opens market skill details from rankings and CLI search without installing', async () => {
-    mock.findMarketSkills.mockResolvedValue([offList])
-    renderMarket()
-    for (const skill of [ranked, offList]) {
-      if (skill === offList) search('calendar')
-      fireEvent.click(await screen.findByText(skill.name))
-      const view = useSettingsDetailStore.getState().view
-      expect(view).toMatchObject(
-        skill === ranked ? { sub: { marketSkill: skill } } : { marketSkill: skill },
-      )
-      act(() => useSettingsDetailStore.getState().backToList())
-    }
+    fireEvent.click(screen.getByText('calendar:helper'))
+    expect(useSettingsDetailStore.getState().view).toMatchObject({
+      page: 'skills',
+      marketSkill: calendar,
+    })
     expect(mock.installMarketSkill).not.toHaveBeenCalled()
   })
 
-  it('opens the snapshot attribution outside the desktop app', async () => {
-    renderMarket()
-    const link = await screen.findByRole('link', { name: /LinklyAI\/best-skills/ })
-    fireEvent.click(link)
-    expect(requestFromDesktop).toHaveBeenCalledWith('appOpenLink', {
-      href: 'https://github.com/LinklyAI/best-skills',
-      projectPath: '',
-    })
-    expect(screen.getByRole('link', { name: '@BlueeonY' })).toHaveAttribute(
-      'href',
-      'https://x.com/BlueeonY',
-    )
-    expect(screen.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute(
-      'href',
-      'https://creativecommons.org/licenses/by/4.0/',
-    )
-  })
-
-  it('restores cached rankings after clearing a search even if the older query completes later', async () => {
-    let finishOldSearch!: (rows: MarketSkill[]) => void
-    const oldSearch = new Promise<MarketSkill[]>((resolve) => {
-      finishOldSearch = resolve
-    })
-    mock.getPublishedSkillBoard.mockImplementation(async (_chart, cachedOnly) => {
-      if (cachedOnly) return _chart === 'best-100' ? snapshot : { syncedAt: 1000, rows: [] }
-      throw new Error('offline')
-    })
-    mock.findMarketSkills.mockReturnValueOnce(oldSearch).mockResolvedValueOnce([offList])
-    renderMarket()
-    expect(await screen.findByText('ranked')).toBeInTheDocument()
-    search('old')
-    await waitFor(() => expect(mock.findMarketSkills).toHaveBeenCalledWith('old'))
-    search('calendar')
-    expect(await screen.findByText('calendar:helper')).toBeInTheDocument()
-    search('')
-    await act(async () => finishOldSearch([offList]))
-    expect(screen.getByText('ranked')).toBeInTheDocument()
-    expect(screen.queryByText('calendar:helper')).not.toBeInTheDocument()
-  })
-
-  it('allows retry from the same search and marks only the selected source installed', async () => {
-    mock.findMarketSkills.mockResolvedValue([offList, { ...offList, source: 'other/calendar' }])
+  it('allows install retry and marks only the selected source installed', async () => {
+    mock.getAgentSkillDirectory.mockResolvedValue([
+      calendar,
+      { ...calendar, id: 'other/calendar/calendar-helper', source: 'other/calendar' },
+    ])
     mock.installMarketSkill.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce()
     renderMarket()
+    await screen.findAllByText('calendar:helper')
     search('calendar')
-    const buttons = await screen.findAllByRole('button', { name: /calendar:helper/ })
+    const buttons = screen.getAllByRole('button', { name: /Install calendar:helper/ })
     fireEvent.click(buttons[0])
     await waitFor(() => expect(buttons[0]).toBeEnabled())
-    expect(screen.getByRole('searchbox')).toHaveValue('calendar')
     fireEvent.click(buttons[0])
     expect(await screen.findByText('Installed')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /More actions/ })).toBeInTheDocument()
     expect(mock.installMarketSkill).toHaveBeenCalledTimes(2)
-    expect(mock.installMarketSkill).toHaveBeenCalledWith(offList.source, offList.name)
   })
 
-  it('compares install provenance with the normalized user-level directory', async () => {
+  it('compares provenance using the normalized local directory', async () => {
     mock.listAgentSkills.mockResolvedValue([
-      { name: 'calendar-helper', description: '', marketSource: offList.source },
+      { name: 'calendar-helper', description: '', marketSource: calendar.source },
     ])
-    mock.findMarketSkills.mockResolvedValue([offList, { ...offList, source: 'other/calendar' }])
+    mock.getAgentSkillDirectory.mockResolvedValue([
+      calendar,
+      { ...calendar, id: 'other/calendar/calendar-helper', source: 'other/calendar' },
+    ])
     renderMarket()
+    await screen.findAllByText('calendar:helper')
     search('calendar')
-    expect(await screen.findByText('Installed')).toBeInTheDocument()
+    expect(screen.getByText('Installed')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /More actions/ })).toBeInTheDocument()
-    expect(mock.installMarketSkill).not.toHaveBeenCalled()
   })
-  it('opens the local skill and uninstalls its directory only after confirmation', async () => {
+
+  it('uninstalls the local directory only after confirmation', async () => {
     const user = userEvent.setup()
     mock.listAgentSkills.mockResolvedValue([{ name: 'calendar-helper', description: '' }])
-    mock.findMarketSkills.mockResolvedValue([offList])
     renderMarket()
+    await screen.findAllByText('calendar:helper')
     search('calendar')
-    const menu = await screen.findByRole('button', { name: /More actions/ })
-    await user.click(menu)
-    await user.click(await screen.findByRole('menuitem', { name: 'Open' }))
-    expect(useSettingsDetailStore.getState().view).toMatchObject({
-      page: 'skills',
-      file: 'calendar-helper',
-    })
-    await user.click(menu)
+    await user.click(screen.getByRole('button', { name: /More actions/ }))
     await user.click(await screen.findByRole('menuitem', { name: 'Uninstall' }))
     expect(mock.deleteAgentSkill).not.toHaveBeenCalled()
     await user.click(await screen.findByRole('button', { name: 'Uninstall' }))
     expect(mock.deleteAgentSkill).toHaveBeenCalledWith('calendar-helper')
     expect(await screen.findByRole('button', { name: /Install calendar:helper/ })).toBeEnabled()
+  })
+
+  it('does not load the catalog or installed skills while inactive', () => {
+    renderMarket(false)
+    expect(mock.getAgentSkillDirectory).not.toHaveBeenCalled()
+    expect(mock.listAgentSkills).not.toHaveBeenCalled()
   })
 })

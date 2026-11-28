@@ -1,6 +1,9 @@
 import { type ReactNode, useEffect } from 'react'
 
-import { getAgentPluginDirectory } from '../../../services/claude/agent-config'
+import {
+  getAgentPluginDirectory,
+  getAgentSkillDirectory,
+} from '../../../services/claude/agent-config'
 import { isDesktopRuntime } from '../../../services/desktop/client'
 import { useModelStartup } from '../hooks/use-model-startup'
 import { ModelOnboarding } from '../session/model-onboarding'
@@ -23,8 +26,9 @@ export function ModelStartupBoundary({
   useEffect(() => {
     if (!isReady || !isDesktopRuntime()) return
     void getAgentPluginDirectory('prefetch').catch(() => {
-      // Opening the plugin list will retry; prefetch must not block the workbench.
+      // Opening a list will retry; prefetch must not block the workbench.
     })
+    void getAgentSkillDirectory('prefetch').catch(() => {})
   }, [isReady])
   if (startup.phase === 'bootstrap-loading' || startup.phase === 'sdk-loading')
     return <WorkbenchStartupLoading />
