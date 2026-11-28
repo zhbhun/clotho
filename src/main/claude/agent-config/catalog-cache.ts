@@ -78,6 +78,23 @@ async function loadPlugins(pluginsDir: string): Promise<Record<string, CachePlug
   return plugins
 }
 
+/** Install counts do not require any component lists to be present. */
+export async function readCatalogInstallCounts(
+  pluginsDir = claudePluginsDir(),
+): Promise<Record<string, number> | null> {
+  const plugins = await loadPlugins(pluginsDir)
+  if (!plugins) return null
+  const counts = Object.fromEntries(
+    Object.entries(plugins).flatMap(([id, plugin]) => {
+      const count = plugin?.unique_installs
+      return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
+        ? [[id, count]]
+        : []
+    }),
+  )
+  return Object.keys(counts).length ? counts : null
+}
+
 /**
  * Catalog-cache entry for `<name>@<marketplace>`, or `undefined` when the
  * cache is absent/unreadable or the id is not listed. Component groups with

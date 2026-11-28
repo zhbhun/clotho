@@ -7,6 +7,7 @@ import type {
   AgentPluginInfo,
   AgentSubagentConfig,
   AgentWorkflowInfo,
+  PluginDirectoryMode,
   PublishedSkillChart,
 } from '@/shared/rpc'
 
@@ -87,6 +88,14 @@ export function listAgentPlugins() {
 
 export function listAgentAvailablePlugins() {
   return requestFromDesktop('agentListAvailablePlugins', {})
+}
+
+export function readLocalPluginCatalog() {
+  return requestFromDesktop('agentReadLocalPluginCatalog', {})
+}
+
+export function getAgentPluginDirectory(mode: PluginDirectoryMode) {
+  return requestFromDesktop('agentGetPluginDirectory', { mode })
 }
 
 export function listAgentMarketplaces() {

@@ -1,9 +1,7 @@
 import { type CatalogEntry, orderCatalog } from './install-catalog'
 import pluginAliases from './plugin-aliases.json'
-import pluginCategories from './plugin-categories.json'
 
 const DIRECTORY = 'anthropic-plugin-directory'
-const categoriesById: Readonly<Record<string, string>> = pluginCategories
 const aliasesById: Readonly<Record<string, string>> = pluginAliases
 
 function hasInstallCount(
@@ -30,9 +28,34 @@ export const PLUGIN_CATEGORIES = [
   'research',
   'healthcare',
   'travel',
+  'other',
 ] as const
 
 type PluginCategory = (typeof PLUGIN_CATEGORIES)[number]
+
+/** The remote directory owns recommendations; local Claude data supplies counts and custom markets. */
+export function mergePluginCatalog(
+  directory: CatalogEntry[],
+  local: CatalogEntry[],
+): CatalogEntry[] {
+  const localById = new Map(local.map((entry) => [entry.pluginId, entry]))
+  const remoteById = new Map(directory.map((entry) => [entry.pluginId, entry]))
+  const aliasCategories = new Map(
+    directory.flatMap((entry) => {
+      const alias = aliasesById[entry.pluginId]
+      return alias ? [[alias, entry.category] as const] : []
+    }),
+  )
+  return [
+    ...directory.map((entry) => ({
+      ...entry,
+      installCount: localById.get(entry.pluginId)?.installCount,
+    })),
+    ...local
+      .filter((entry) => entry.marketplaceName !== DIRECTORY && !remoteById.has(entry.pluginId))
+      .map((entry) => ({ ...entry, category: aliasCategories.get(entry.pluginId) })),
+  ]
+}
 
 export type CatalogSection = {
   entries: CatalogEntry[]
@@ -54,7 +77,7 @@ export function catalogSections(entries: CatalogEntry[]): CatalogSection[] {
   const categories = new Map<string, CatalogEntry[]>()
   const marketplaces = new Map<string, CatalogEntry[]>()
   for (const entry of entries) {
-    const category = categoriesById[entry.pluginId]
+    const category = entry.category
     if (category) recommended.push(entry)
     if (entry.marketplaceName !== DIRECTORY) {
       const group = marketplaces.get(entry.marketplaceName) ?? []
@@ -63,7 +86,10 @@ export function catalogSections(entries: CatalogEntry[]): CatalogSection[] {
       continue
     }
     if (!category) continue
-    const group = categories.get(category) ?? []
+    const categoryId = (PLUGIN_CATEGORIES as readonly string[]).includes(category)
+      ? category
+      : 'other'
+    const group = categories.get(categoryId) ?? []
     const alias = entriesById.get(aliasesById[entry.pluginId])
     // Borrow a count only from a source-verified identity in this runtime
     // response. Keep the directory id and installation target unchanged.
@@ -72,7 +98,7 @@ export function catalogSections(entries: CatalogEntry[]): CatalogSection[] {
         ? { ...entry, installCount: alias.installCount }
         : entry,
     )
-    categories.set(category, group)
+    categories.set(categoryId, group)
   }
 
   const sections: CatalogSection[] = []

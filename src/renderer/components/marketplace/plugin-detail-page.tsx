@@ -94,14 +94,14 @@ function DetailRows({
   rows,
 }: {
   kind: keyof typeof SECTION_ICONS
-  rows: { name: string; description?: string }[]
+  rows: { key?: string; name: string; description?: string; summary?: string }[]
 }) {
   if (rows.length === 0) return null
   const Icon = SECTION_ICONS[kind]
   return (
     <div className="flex flex-col pt-1">
       {rows.map((row) => (
-        <div className="flex items-center gap-4 py-3" key={row.name}>
+        <div className="flex items-center gap-4 py-3" key={row.key ?? row.name}>
           <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted opacity-80">
             <Icon className="size-3.5" />
           </div>
@@ -110,8 +110,10 @@ function DetailRows({
               {/* Event names (SessionStart) are proper nouns — no title-casing. */}
               {kind === 'hooks' ? row.name : componentDisplayName(row.name)}
             </div>
-            {row.description ? (
-              <div className="truncate text-foreground-subtlest">{row.description}</div>
+            {row.description || row.summary ? (
+              <div className="truncate text-foreground-subtlest">
+                {row.description ?? row.summary}
+              </div>
             ) : null}
           </div>
         </div>

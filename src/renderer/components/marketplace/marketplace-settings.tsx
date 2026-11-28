@@ -18,10 +18,12 @@ export function MarketplaceSettings({
   initialTab,
   hideTabs = false,
   sectionToolbar,
+  isActive = true,
 }: {
   initialTab: MarketplaceEntryTab
   hideTabs?: boolean
   sectionToolbar?: HTMLElement | null
+  isActive?: boolean
 }) {
   const { t } = useTranslation()
   const [tab, setTab] = useState<string>(initialTab)
@@ -57,7 +59,7 @@ export function MarketplaceSettings({
         view.sub?.page === 'install-detail' && view.sub.file ? (
           <InstallPluginDetailPage pluginId={view.sub.file} />
         ) : (
-          <InstallPluginPage key={view.file} toolbar={sectionToolbar} />
+          <InstallPluginPage key={view.file} toolbar={sectionToolbar} isActive={isActive} />
         )
     }
     if (view.page === 'marketplaces') {
@@ -72,7 +74,12 @@ export function MarketplaceSettings({
     return hideTabs ? detailContent : <MarketContent isDetail>{detailContent}</MarketContent>
   }
 
-  if (hideTabs) return initialTab === 'skills' ? <SkillMarketplace /> : <InstallPluginPage />
+  if (hideTabs)
+    return initialTab === 'skills' ? (
+      <SkillMarketplace />
+    ) : (
+      <InstallPluginPage isActive={isActive} />
+    )
 
   return (
     <Tabs className="min-h-0 flex-1 gap-0" value={tab} onValueChange={setTab}>
@@ -102,7 +109,10 @@ export function MarketplaceSettings({
       </header>
       <MarketContent>
         <TabsContent value="plugins">
-          <InstallPluginPage toolbar={tab === 'plugins' ? toolbar : null} />
+          <InstallPluginPage
+            toolbar={tab === 'plugins' ? toolbar : null}
+            isActive={isActive && tab === 'plugins'}
+          />
         </TabsContent>
         <TabsContent value="skills">
           <SkillMarketplace toolbar={tab === 'skills' ? toolbar : null} />

@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import { getLogger } from '../../logging/runtime'
+import { claudeConfigDir } from './paths'
+import { COMPONENT_FIELDS, type PluginManifest, containedPath } from './plugin-components'
 
 const logger = getLogger('agent-config')
 
@@ -24,6 +26,8 @@ export interface MarketplaceSnapshotEntry {
   homepage?: string
   version?: string
   keywords?: string[]
+  sourcePath?: string
+  components?: PluginManifest
 }
 
 interface SnapshotAuthor {
@@ -43,7 +47,7 @@ interface RawSnapshotEntry {
 }
 
 /** Resolve the plugin home for tests: `claudeDir` defaults to `~/.claude`. */
-export function claudePluginsDir(claudeDir = path.join(process.env.HOME ?? '', '.claude')) {
+export function claudePluginsDir(claudeDir = claudeConfigDir()) {
   return path.join(claudeDir, 'plugins')
 }
 
@@ -105,7 +109,22 @@ export async function readMarketplaceSnapshotEntry(
       candidate !== null &&
       (candidate as RawSnapshotEntry).name === pluginName,
   )
-  return entry ? toSnapshotEntry(entry) : undefined
+  if (!entry) return undefined
+  const result = toSnapshotEntry(entry)
+  if (result && typeof entry.source === 'string') {
+    const sourcePath = await containedPath(installLocation, entry.source)
+    if (sourcePath) result.sourcePath = sourcePath
+  }
+  if (result) {
+    const components = Object.fromEntries(
+      COMPONENT_FIELDS.filter((field) => entry[field] !== undefined).map((field) => [
+        field,
+        entry[field],
+      ]),
+    )
+    if (Object.keys(components).length) result.components = components
+  }
+  return result
 }
 
 function toSnapshotEntry(entry: RawSnapshotEntry): MarketplaceSnapshotEntry | undefined {

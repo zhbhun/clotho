@@ -3,7 +3,7 @@ import { mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentMarketplacePlugin, AgentPluginInfo } from '@/shared/rpc'
 
@@ -12,11 +12,18 @@ import type { AgentMarketplacePlugin, AgentPluginInfo } from '@/shared/rpc'
 const snapshotDir = path.join(tmpdir(), 'clotho-details-snapshot')
 const cacheDir = path.join(tmpdir(), 'clotho-details-cache')
 
+vi.mock('../../app-data', () => ({ clothoDir: () => path.join(cacheDir, '.clotho') }))
+
 function useHome(root: string) {
   process.env.HOME = root
 }
 
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Offline test')))
+})
+
 afterEach(async () => {
+  vi.unstubAllGlobals()
   vi.resetModules()
   await rm(snapshotDir, { recursive: true, force: true })
   await rm(cacheDir, { recursive: true, force: true })
@@ -63,12 +70,282 @@ async function seedCache(plugins: Record<string, unknown>) {
   await writeFile(cachePath, JSON.stringify({ catalog: { plugins } }))
 }
 
+async function seedDirectory(marketplace = 'anthropic-plugin-directory') {
+  const file = path.join(cacheDir, '.clotho', 'plugins', 'index.json')
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify([
+      {
+        name: 'new-plugin',
+        displayName: 'New Plugin',
+        description: 'Remote description',
+        category: 'productivity',
+        version: '2.0.0',
+        source: { marketplace_slug: marketplace },
+      },
+    ]),
+  )
+}
+
 async function loadFresh() {
   const module = await import('./plugin-details')
   return module.getPluginDetails
 }
 
 describe('getPluginDetails local-source enrichment', () => {
+  it('includes skills from the full remote detail when only the directory summary is cached', async () => {
+    useHome(cacheDir)
+    await seedDirectory()
+    const skills = [
+      { name: 'agile-1-create-vision-doc', description: 'Vision Doc in Confluence' },
+      { name: 'agile-2-create-prd', description: 'PRD from Vision Doc' },
+      { name: 'agile-3-design-brief', description: 'Design Brief' },
+      { name: 'agile-4-create-adr', description: 'Architecture decisions' },
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          name: 'new-plugin',
+          version: '2.0.0',
+          source: { marketplace_slug: 'anthropic-plugin-directory' },
+          components: skills.map((skill) => ({ ...skill, type: 'skill' })),
+        }),
+      ),
+    )
+    try {
+      const getPluginDetails = await loadFresh()
+      const details = await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])
+      expect(details.skills).toEqual(skills)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a remote-only plugin from the synced directory cache without requesting the network', async () => {
+    useHome(cacheDir)
+    await seedDirectory()
+    const detail = path.join(cacheDir, '.clotho', 'plugins', 'new-plugin')
+    await mkdir(detail, { recursive: true })
+    await writeFile(
+      path.join(detail, 'index.json'),
+      JSON.stringify({
+        name: 'new-plugin',
+        version: '2.0.0',
+        source: { marketplace_slug: 'anthropic-plugin-directory' },
+        components: [],
+      }),
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const getPluginDetails = await loadFresh()
+      const details = await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])
+      expect(details).toMatchObject({
+        name: 'new-plugin',
+        displayName: 'New Plugin',
+        description: 'Remote description',
+        category: 'productivity',
+        version: '2.0.0',
+        marketplace: 'anthropic-plugin-directory',
+        installed: false,
+        skills: [],
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uses the local marketplace snapshot even when the CLI omits the plugin', async () => {
+    useHome(snapshotDir)
+    await seedDirectory()
+    await seedSnapshot('anthropic-plugin-directory', [
+      {
+        name: 'new-plugin',
+        displayName: 'Local Plugin',
+        description: 'Local description',
+        category: 'developer-tools',
+        version: '1.0.0',
+      },
+    ])
+    const getPluginDetails = await loadFresh()
+    expect(await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])).toMatchObject({
+      displayName: 'Local Plugin',
+      description: 'Local description',
+      category: 'developer-tools',
+      version: '1.0.0',
+      marketplace: 'anthropic-plugin-directory',
+      installed: false,
+    })
+  })
+
+  it('keeps installed manifests and components authoritative over remote metadata', async () => {
+    useHome(cacheDir)
+    await seedDirectory()
+    const installPath = path.join(cacheDir, 'installs', 'new-plugin')
+    await mkdir(path.join(installPath, '.claude-plugin'), { recursive: true })
+    await mkdir(path.join(installPath, 'skills', 'local-skill'), { recursive: true })
+    await writeFile(
+      path.join(installPath, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ displayName: 'Installed Plugin', description: 'Installed description' }),
+    )
+    await writeFile(
+      path.join(installPath, 'skills', 'local-skill', 'SKILL.md'),
+      '---\nname: local-skill\ndescription: Installed skill\n---\n',
+    )
+    const getPluginDetails = await loadFresh()
+    expect(
+      await getPluginDetails(
+        'new-plugin@anthropic-plugin-directory',
+        [
+          {
+            ...installedRecord,
+            id: 'new-plugin@anthropic-plugin-directory',
+            name: 'new-plugin',
+            marketplace: 'anthropic-plugin-directory',
+            installPath,
+          },
+        ],
+        [],
+      ),
+    ).toMatchObject({
+      displayName: 'Installed Plugin',
+      description: 'Installed description',
+      version: installedRecord.version,
+      installed: true,
+      skills: [{ name: 'local-skill', description: 'Installed skill' }],
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('uses previously downloaded components before requesting remote details', async () => {
+    useHome(cacheDir)
+    await seedDirectory()
+    const skill = path.join(
+      cacheDir,
+      '.claude',
+      'plugins',
+      'cache',
+      'anthropic-plugin-directory',
+      'new-plugin',
+      'revision',
+      'skills',
+      'local-skill',
+    )
+    await mkdir(skill, { recursive: true })
+    await writeFile(
+      path.join(skill, 'SKILL.md'),
+      '---\nname: local-skill\ndescription: Downloaded skill\n---\n',
+    )
+    const getPluginDetails = await loadFresh()
+    expect(
+      (await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])).skills,
+    ).toEqual([{ name: 'local-skill', description: 'Downloaded skill' }])
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['./', './plugins/new-plugin'])(
+    'reads local marketplace source %s before remote details',
+    async (source) => {
+      useHome(snapshotDir)
+      await seedDirectory()
+      await seedSnapshot('anthropic-plugin-directory', [
+        { name: 'new-plugin', source, hooks: { Stop: [{}] } },
+      ])
+      const root = path.resolve(snapshotDir, marketDirectory('anthropic-plugin-directory'), source)
+      await mkdir(path.join(root, 'skills', 'market-skill'), { recursive: true })
+      await writeFile(
+        path.join(root, 'skills', 'market-skill', 'SKILL.md'),
+        '---\nname: market-skill\n---\n',
+      )
+      const getPluginDetails = await loadFresh()
+      const details = await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])
+      expect(details.skills).toEqual([{ name: 'market-skill', description: undefined }])
+      expect(details.hooks).toEqual([{ name: 'Stop' }])
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([true, false])(
+    'fills missing catalog groups despite snapshot metadata and an unavailable install path (index cached: %s)',
+    async (hasIndex) => {
+      useHome(cacheDir)
+      if (hasIndex) await seedDirectory()
+      await seedSnapshot(
+        'anthropic-plugin-directory',
+        [{ name: 'new-plugin', description: 'Local listing', source: './missing' }],
+        path.join(cacheDir, marketDirectory('anthropic-plugin-directory')),
+      )
+      await seedCache({
+        'new-plugin@anthropic-plugin-directory': {
+          components: { skills: [{ name: 'cached-skill' }] },
+        },
+      })
+      vi.mocked(fetch).mockResolvedValue(
+        Response.json({
+          name: 'new-plugin',
+          version: '2.0.0',
+          source: { marketplace_slug: 'anthropic-plugin-directory' },
+          components: [
+            { type: 'skill', name: 'remote-skill' },
+            { type: 'command', name: 'remote-command' },
+            { type: 'agent', name: 'remote-agent' },
+            { type: 'mcp_server', name: 'remote-mcp' },
+            { type: 'hook', name: 'Stop' },
+          ],
+        }),
+      )
+      const getPluginDetails = await loadFresh()
+      const details = await getPluginDetails(
+        'new-plugin@anthropic-plugin-directory',
+        [
+          {
+            ...installedRecord,
+            id: 'new-plugin@anthropic-plugin-directory',
+            marketplace: 'anthropic-plugin-directory',
+          },
+        ],
+        [],
+      )
+      expect(details.description).toBe('Local listing')
+      expect(details.skills).toEqual([{ name: 'cached-skill' }])
+      expect(details.commands).toEqual([{ name: 'remote-command' }])
+      expect(details.subagents).toEqual([{ name: 'remote-agent' }])
+      expect(details.mcpServers).toEqual([{ name: 'remote-mcp' }])
+      expect(details.hooks).toEqual([{ name: 'Stop' }])
+      expect(fetch).toHaveBeenCalledOnce()
+      vi.mocked(fetch).mockClear()
+      expect(
+        (await getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])).commands,
+      ).toEqual(details.commands)
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('uses marketplace declarations relative to the installed source when its manifest omits them', async () => {
+    useHome(snapshotDir)
+    await seedSnapshot('zhbhun', [{ name: 'trading', agents: ['./custom/agent.md'] }])
+    const installPath = path.join(snapshotDir, 'installed')
+    await mkdir(path.join(installPath, 'custom'), { recursive: true })
+    await writeFile(path.join(installPath, 'custom', 'agent.md'), '---\nname: custom-agent\n---\n')
+    const getPluginDetails = await loadFresh()
+    expect(
+      (await getPluginDetails(installedRecord.id, [{ ...installedRecord, installPath }], []))
+        .subagents,
+    ).toEqual([{ name: 'custom-agent', description: undefined }])
+  })
+
+  it('does not match a remote plugin from a different marketplace by name alone', async () => {
+    useHome(cacheDir)
+    await seedDirectory('another-marketplace')
+    const getPluginDetails = await loadFresh()
+    await expect(getPluginDetails('new-plugin@anthropic-plugin-directory', [], [])).rejects.toThrow(
+      'Plugin not found: new-plugin@anthropic-plugin-directory',
+    )
+  })
+
   it('fills snapshot listing fields for an uninstalled catalog entry', async () => {
     useHome(snapshotDir)
     await seedSnapshot('zhbhun', [

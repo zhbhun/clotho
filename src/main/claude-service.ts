@@ -29,6 +29,10 @@ import {
   setCapabilityToggle,
 } from './claude/agent-config/capabilities'
 import { deleteHookGroup, listHookGroups, saveHookGroup } from './claude/agent-config/hooks'
+import {
+  readLocalInstalledPlugins,
+  readLocalPluginCatalog,
+} from './claude/agent-config/local-plugin-catalog'
 import { deleteMcpServer, listMcpServers, saveMcpServer } from './claude/agent-config/mcp-servers'
 import { getPluginDetails } from './claude/agent-config/plugin-details'
 import {
@@ -393,10 +397,17 @@ export function createClaudeDesktopService(
       setPluginEnabled(id, enabled),
     getAgentPluginDetails: async ({ pluginId }: { pluginId: string }) => {
       const [installed, catalog] = await Promise.all([
-        listInstalledPlugins(),
-        listMarketplacePlugins(),
+        readLocalInstalledPlugins().then((cached) => cached ?? listInstalledPlugins()),
+        readLocalPluginCatalog().then((cached) => cached ?? []),
       ])
-      return getPluginDetails(pluginId, installed, catalog)
+      try {
+        return await getPluginDetails(pluginId, installed, catalog)
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== `Plugin not found: ${pluginId}`)
+          throw error
+        // Only unknown identities need a CLI catalog lookup; cached details stay usable offline.
+        return getPluginDetails(pluginId, installed, await listMarketplacePlugins())
+      }
     },
     listAgentWorkflows: () => listWorkflows(),
     readAgentWorkflow: ({ name }: { name: string }) =>

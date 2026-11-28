@@ -16,6 +16,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '../dropdown-menu'
+import { FailureEmpty } from '../failure-empty'
 import { AgentEmpty } from './agent-shared'
 import {
   refreshCatalog,
@@ -47,7 +48,10 @@ import { useInstallActions } from './use-install-actions'
 const INSTALL_PAGE_SIZE = 100
 
 /** Section previews by default; full catalogs stay available through search. */
-export function InstallPluginPage({ toolbar }: { toolbar?: HTMLElement | null } = {}) {
+export function InstallPluginPage({
+  toolbar,
+  isActive = true,
+}: { toolbar?: HTMLElement | null; isActive?: boolean } = {}) {
   const { t } = useTranslation()
   const catalog = useCatalogCache((state) => state.catalog)
   const catalogLoading = useCatalogCache((state) => state.catalogLoading)
@@ -69,9 +73,10 @@ export function InstallPluginPage({ toolbar }: { toolbar?: HTMLElement | null } 
   const isGrouped = !sectionId && !isSearching
 
   useEffect(() => {
+    if (!isActive) return
     void refreshCatalog()
     void refreshInstalled()
-  }, [])
+  }, [isActive])
 
   const entries = useMemo(
     () =>
@@ -193,6 +198,13 @@ export function InstallPluginPage({ toolbar }: { toolbar?: HTMLElement | null } 
       ) : null}
       {catalog === null && (catalogLoading || !catalogError) ? (
         <InstallPageSkeleton />
+      ) : catalog === null && catalogError ? (
+        <FailureEmpty
+          title={t('settings.agent.loadError')}
+          description={t('settings.agent.plugins.catalogFailed')}
+          actionLabel={t('workbench.action.retry')}
+          onAction={() => void refreshCatalog()}
+        />
       ) : isEmpty ? (
         <AgentEmpty />
       ) : (

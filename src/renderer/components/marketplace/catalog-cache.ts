@@ -7,10 +7,13 @@ import {
   type AgentMarketplaceInfo,
   type AgentMarketplacePlugin,
   type AgentPluginInfo,
+  getAgentPluginDirectory,
   listAgentAvailablePlugins,
   listAgentMarketplaces,
   listAgentPlugins,
+  readLocalPluginCatalog,
 } from '../../services/claude/agent-config'
+import { mergePluginCatalog } from './catalog-sections'
 
 type InstalledChange = 'install' | 'remove' | boolean
 
@@ -52,8 +55,35 @@ export async function refreshCatalog() {
   const generation = ++catalogGeneration
   useCatalogCache.setState({ catalogLoading: true, catalogError: false })
   try {
-    const catalog = await listAgentAvailablePlugins()
-    if (generation === catalogGeneration) useCatalogCache.setState({ catalog, catalogError: false })
+    let directory = await getAgentPluginDirectory('cache')
+    const previous = useCatalogCache.getState().catalog
+    let local = previous ?? []
+    let isLocalReady = previous !== null
+    const publish = () => {
+      if (directory !== null && isLocalReady && generation === catalogGeneration) {
+        useCatalogCache.setState({ catalog: mergePluginCatalog(directory, local) })
+      }
+    }
+    publish()
+    const results = await Promise.allSettled([
+      readLocalPluginCatalog()
+        .catch(() => null)
+        .then((cached) => cached ?? listAgentAvailablePlugins())
+        .then((entries) => {
+          local = entries
+        })
+        .finally(() => {
+          // Publish the first list with its ranking data, or degrade after a failed CLI read.
+          isLocalReady = true
+          publish()
+        }),
+      getAgentPluginDirectory('refresh').then((entries) => {
+        directory = entries
+        publish()
+      }),
+    ])
+    if (results.some((result) => result.status === 'rejected'))
+      throw new Error('Catalog load failed')
   } catch {
     if (generation === catalogGeneration) {
       useCatalogCache.setState({ catalogError: true })

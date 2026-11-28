@@ -305,7 +305,7 @@ function WorkbenchContent() {
             </div>
             {hasOpenedExtensions ? (
               <div hidden={!isExtensionsOpen} className="absolute inset-0">
-                <Extensions />
+                <Extensions isActive={isExtensionsOpen} />
               </div>
             ) : null}
           </div>

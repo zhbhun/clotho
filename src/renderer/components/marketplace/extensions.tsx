@@ -14,15 +14,15 @@ import { DiscardChangesDialog } from './discard-changes-dialog'
 import { MarketplaceSettings } from './marketplace-settings'
 import { DetailStoreProvider, useSettingsDetailStore } from './settings-detail-store'
 
-export function Extensions() {
+export function Extensions({ isActive = true }: { isActive?: boolean }) {
   return (
     <DetailStoreProvider>
-      <ExtensionsContent />
+      <ExtensionsContent isActive={isActive} />
     </DetailStoreProvider>
   )
 }
 
-function ExtensionsContent() {
+function ExtensionsContent({ isActive }: { isActive: boolean }) {
   const { t } = useTranslation()
   const detail = useSettingsDetailStore()
   const [sectionToolbar, setSectionToolbar] = useState<HTMLDivElement | null>(null)
@@ -80,7 +80,11 @@ function ExtensionsContent() {
           )}
         </div>
       ) : null}
-      <MarketplaceSettings initialTab="plugins" sectionToolbar={sectionToolbar} />
+      <MarketplaceSettings
+        initialTab="plugins"
+        sectionToolbar={sectionToolbar}
+        isActive={isActive}
+      />
       <DiscardChangesDialog
         open={detail.isLeavePending}
         subject={detail.view.kind === 'detail' && detail.view.sub ? detail.subLeaf : detail.leaf}

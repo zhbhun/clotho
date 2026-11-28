@@ -922,6 +922,12 @@ export const settingsCatalog = {
   'settings.agent.plugins.categories.research': setting('Research', '科学研究', '科學研究'),
   'settings.agent.plugins.categories.healthcare': setting('Healthcare', '医疗健康', '醫療健康'),
   'settings.agent.plugins.categories.travel': setting('Travel', '旅行出行', '旅行出行'),
+  'settings.agent.plugins.categories.other': setting('Other', '其他', '其他'),
+  'settings.agent.plugins.catalogFailed': setting(
+    'Could not load the plugin catalog. Please try again.',
+    '无法加载插件列表，请重试。',
+    '無法載入外掛清單，請重試。',
+  ),
   'settings.agent.plugins.open': setting('Open', '打开', '打開'),
   'settings.agent.plugins.sort': setting('Sort plugins', '插件排序', '外掛排序'),
   'settings.agent.plugins.sortOptions.nameAsc': setting('Name (A–Z)', '名称升序', '名稱升冪'),

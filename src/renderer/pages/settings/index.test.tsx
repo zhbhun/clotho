@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AppPreferences } from '@/shared/rpc'
 
+import { useCatalogCache } from '../../components/marketplace/catalog-cache'
 import { Extensions } from '../../components/marketplace/extensions'
 import { useSettingsDetailStore } from '../../components/marketplace/settings-detail-store'
 import { ThemeProvider } from '../../components/theme-provider'
@@ -49,6 +50,9 @@ describe('SettingsPage', () => {
     await appI18n.changeLanguage('zh-CN')
     localStorage.clear()
     savedPreferences = []
+    useCatalogCache.setState(useCatalogCache.getInitialState(), true)
+    vi.spyOn(agentConfig, 'getAgentPluginDirectory').mockResolvedValue([])
+    vi.spyOn(agentConfig, 'readLocalPluginCatalog').mockResolvedValue(null)
     useSettingsDetailStore.setState({ view: { kind: 'list' }, isDirty: false, leaf: '' })
     await initializeAppSettings({
       load: async () => DEFAULT_APP_PREFERENCES,
@@ -216,12 +220,19 @@ describe('SettingsPage', () => {
   })
 
   it('opens the skill marketplace from an empty Skills list and shows the installed skill on return', async () => {
+    vi.spyOn(agentConfig, 'getAgentCapabilityToggles').mockResolvedValue({
+      disabledSkills: [],
+      disabledMcpServers: [],
+    })
     const item = { name: 'formatter', source: 'acme/tools', installs: '12' }
     let installed = false
-    vi.spyOn(agentConfig, 'getPublishedSkillBoard').mockResolvedValue({
+    vi.spyOn(agentConfig, 'getPublishedSkillBoard').mockImplementation(async (chart) => ({
       syncedAt: 1,
-      rows: [{ ...item, rank: 1, metric: 'score', value: '80', installable: true }],
-    })
+      rows:
+        chart === 'best-100'
+          ? [{ ...item, rank: 1, metric: 'score', value: '80', installable: true }]
+          : [],
+    }))
     vi.spyOn(agentConfig, 'listAgentSkills').mockImplementation(async () =>
       installed ? [{ name: item.name, description: 'Installed from acme/tools' }] : [],
     )
@@ -270,18 +281,20 @@ describe('SettingsPage', () => {
 
     await user.click(await screen.findByText('formatter'))
     expect(await screen.findByText('Formatter details')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '扩展' }))
+    await user.click(screen.getByRole('button', { name: '插件' }))
     expect(screen.getByRole('tab', { name: '插件' })).toHaveAttribute('aria-selected', 'true')
 
     await user.click(screen.getByRole('tab', { name: '插件市场' }))
-    await user.click(await screen.findByText('github · acme/plugins'))
+    const marketplaceTile = (await screen.findByText('acme')).closest('[data-marketplace-tile]')
+    assert(marketplaceTile instanceof HTMLElement)
+    await user.click(marketplaceTile)
     expect(await screen.findByRole('heading', { name: 'acme' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '扩展' }))
+    await user.click(screen.getByRole('button', { name: '插件市场' }))
     expect(screen.getByRole('tab', { name: '插件市场' })).toHaveAttribute('aria-selected', 'true')
 
     await user.click(await screen.findByRole('button', { name: '添加市场' }))
     await user.type(screen.getByLabelText('来源'), 'acme/new-market')
-    await user.click(screen.getByRole('button', { name: '扩展' }))
+    await user.click(screen.getByRole('button', { name: '插件市场' }))
     expect(await screen.findByRole('alertdialog', { name: '放弃更改？' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '放弃' }))
     expect(screen.getByRole('tab', { name: '插件市场' })).toHaveAttribute('aria-selected', 'true')

@@ -335,11 +335,15 @@ export interface AgentMarketplacePlugin {
   /** `<plugin>@<marketplace>` id used to install from the catalog. */
   pluginId: string
   name: string
+  displayName?: string
+  category?: string
   description?: string
   marketplaceName: string
   installCount?: number
   version?: string
 }
+
+export type PluginDirectoryMode = 'cache' | 'prefetch' | 'refresh'
 
 export interface AgentMarketplaceInfo {
   name: string
@@ -350,25 +354,23 @@ export interface AgentMarketplaceInfo {
 }
 
 export interface AgentPluginComponentInfo {
+  key?: string
   name: string
   description?: string
 }
 
 export interface AgentPluginMcpInfo {
+  key?: string
   name: string
   /** Command summary for stdio servers, or the URL for remote ones. */
   summary?: string
 }
 
 /**
- * Detail data for one plugin, assembled by the main process from local sources
- * in increasing precedence — the marketplace snapshot manifest, the CLI catalog
- * cache, the plugin's download-cache revision (while uninstalled), the
- * install-path manifests, and the installed record: local sources fill fields
- * and component lists the installed data lacks (author, category, homepage,
- * displayName, version, components for uninstalled plugins). For a catalog
- * entry with no local install, only the catalog/snapshot/cache fields are
- * present.
+ * Plugin details prefer readable installed sources, download caches, then local
+ * marketplace sources. Without a source tree, local catalog groups take priority
+ * and lazily downloaded directory details fill missing groups. Directory details
+ * are cached per plugin for offline use and matched by the exact marketplace ID.
  */
 export interface AgentPluginDetails {
   /** `<plugin>@<marketplace>`; the id used to install it. */
@@ -1499,6 +1501,14 @@ export type DesktopRPC = {
       agentListAvailablePlugins: {
         params: Record<string, never>
         response: AgentMarketplacePlugin[]
+      }
+      agentReadLocalPluginCatalog: {
+        params: Record<string, never>
+        response: AgentMarketplacePlugin[] | null
+      }
+      agentGetPluginDirectory: {
+        params: { mode: PluginDirectoryMode }
+        response: AgentMarketplacePlugin[] | null
       }
       agentListMarketplaces: {
         params: Record<string, never>

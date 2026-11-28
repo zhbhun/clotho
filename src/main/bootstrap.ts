@@ -15,11 +15,13 @@ import { clothoDir } from './app-data'
 import { createAppWindows } from './app-windows'
 import { type ApplicationWindowItem, applicationMenuItems } from './application-menu'
 import { createClaudeDesktopService } from './claude-service'
+import { readLocalPluginCatalog } from './claude/agent-config/local-plugin-catalog'
 import {
   findMarketSkills,
   installMarketSkill,
   readMarketSkillSource,
 } from './claude/agent-config/market-skills-cli'
+import { getPluginDirectory } from './claude/agent-config/plugin-directory'
 import { getPublishedSkillBoard } from './claude/agent-config/published-skill-board'
 import { resetAvailableSubagents } from './claude/agent-config/supported-agents'
 import { loadAttachmentFiles } from './claude/attachments'
@@ -544,6 +546,8 @@ export async function bootstrap() {
         },
         agentListPlugins: () => service.listAgentPlugins(),
         agentListAvailablePlugins: () => service.listAgentAvailablePlugins(),
+        agentReadLocalPluginCatalog: () => readLocalPluginCatalog(),
+        agentGetPluginDirectory: ({ mode }) => getPluginDirectory(mode),
         agentListMarketplaces: () => service.listAgentMarketplaces(),
         agentAddMarketplace: (params) => service.addAgentMarketplace(params),
         agentRemoveMarketplace: (params) => service.removeAgentMarketplace(params),

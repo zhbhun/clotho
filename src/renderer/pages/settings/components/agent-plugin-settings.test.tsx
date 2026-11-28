@@ -42,6 +42,8 @@ vi.mock('../../../services/claude/agent-config', () => ({
   getAgentPluginDetails: vi.fn(),
   listAgentPlugins: vi.fn(),
   listAgentAvailablePlugins: vi.fn(),
+  getAgentPluginDirectory: vi.fn(),
+  readLocalPluginCatalog: vi.fn(),
   listAgentMarketplaces: vi.fn(),
   addAgentMarketplace: vi.fn(),
   removeAgentMarketplace: vi.fn(),
@@ -80,6 +82,8 @@ beforeEach(async () => {
   mock.listAgentPlugins.mockResolvedValue([])
   mock.listAgentMarketplaces.mockResolvedValue([])
   mock.listAgentAvailablePlugins.mockResolvedValue([])
+  mock.getAgentPluginDirectory.mockResolvedValue([])
+  mock.readLocalPluginCatalog.mockResolvedValue(null)
 })
 
 function renderWithProviders(element: ReactElement) {
@@ -716,6 +720,16 @@ describe('InstallPluginPage', () => {
     }
   }
 
+  function setCatalog(
+    local: agentConfig.AgentMarketplacePlugin[],
+    directory = local
+      .filter((entry) => entry.marketplaceName === 'anthropic-plugin-directory')
+      .map((entry) => ({ ...entry, installCount: undefined, category: entry.category ?? 'other' })),
+  ) {
+    mock.listAgentAvailablePlugins.mockResolvedValue(local)
+    mock.getAgentPluginDirectory.mockResolvedValue(directory)
+  }
+
   /** The rendered row list, after waiting for the catalog to load. */
   async function findInstallList() {
     await waitFor(() => {
@@ -752,6 +766,7 @@ describe('InstallPluginPage', () => {
         pluginId: `${name}@anthropic-plugin-directory`,
         name,
         marketplaceName: 'anthropic-plugin-directory',
+        category: 'developer-tools',
         installCount: 1000 - index,
       }),
     )
@@ -765,9 +780,82 @@ describe('InstallPluginPage', () => {
     return [...developers, ...personal]
   }
 
+  it('offers retry when no disk cache exists and the download fails', async () => {
+    mock.getAgentPluginDirectory.mockImplementation(async (mode) => {
+      if (mode === 'cache') return null
+      throw new Error('offline')
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<InstallPluginPage />)
+    const retry = await screen.findByRole('button', { name: appI18n.t('workbench.action.retry') })
+    expect(screen.getByText('无法加载插件列表，请重试。')).toBeInTheDocument()
+    setCatalog([catalogEntry()])
+    await user.click(retry)
+    expect((await findInstallList()).getByText('formatter')).toBeInTheDocument()
+  })
+
+  it('shows the skeleton until Popular and category sections can appear together', async () => {
+    const catalog = groupedCatalog()
+    setCatalog(catalog)
+    let finishLocal!: (entries: agentConfig.AgentMarketplacePlugin[]) => void
+    mock.listAgentAvailablePlugins.mockReturnValueOnce(
+      new Promise((resolve) => (finishLocal = resolve)),
+    )
+    renderWithProviders(<InstallPluginPage />)
+    await waitFor(() => expect(mock.getAgentPluginDirectory).toHaveBeenCalledWith('refresh'))
+    expect(document.querySelector('[data-install-skeleton]')).toBeInTheDocument()
+    expect(document.querySelector('[data-install-list]')).toBeNull()
+    await act(async () => finishLocal(catalog))
+    await findInstallList()
+    expect(section('popular')).toBeInTheDocument()
+    expect(section('category:developer-tools')).toBeInTheDocument()
+    expect(document.querySelector('[data-install-skeleton]')).toBeNull()
+  })
+
+  it('shows Popular and custom markets directly from disk without waiting for the CLI', async () => {
+    const catalog = groupedCatalog()
+    setCatalog(catalog)
+    mock.readLocalPluginCatalog.mockResolvedValue(catalog)
+    renderWithProviders(<InstallPluginPage />)
+    await findInstallList()
+    expect(section('popular')).toBeInTheDocument()
+    expect(section('marketplace:acme')).toBeInTheDocument()
+    expect(mock.listAgentAvailablePlugins).not.toHaveBeenCalled()
+  })
+
+  it('retries when the retained extensions panel becomes visible again', async () => {
+    mock.getAgentPluginDirectory.mockImplementation(async (mode) => {
+      if (mode === 'cache') return null
+      throw new Error('offline')
+    })
+    const view = renderWithProviders(<Extensions isActive />)
+    await screen.findByText('无法加载插件列表，请重试。')
+    // Keep the tree mounted just as the workbench does when hiding the panel.
+    view.rerender(
+      <ShortcutRuntimeProvider runtime={shortcutRuntime}>
+        <TooltipProvider>
+          <Extensions isActive={false} />
+          <Toaster />
+        </TooltipProvider>
+      </ShortcutRuntimeProvider>,
+    )
+    const requests = mock.getAgentPluginDirectory.mock.calls.length
+    setCatalog([catalogEntry()])
+    view.rerender(
+      <ShortcutRuntimeProvider runtime={shortcutRuntime}>
+        <TooltipProvider>
+          <Extensions isActive />
+          <Toaster />
+        </TooltipProvider>
+      </ShortcutRuntimeProvider>,
+    )
+    expect((await findInstallList()).getByText('formatter')).toBeInTheDocument()
+    expect(mock.getAgentPluginDirectory.mock.calls.length).toBeGreaterThan(requests)
+  })
+
   it('previews 10 per group, opens full sections, and returns from plugin details to their section', async () => {
     const catalog = groupedCatalog()
-    mock.listAgentAvailablePlugins.mockResolvedValue(catalog)
+    setCatalog(catalog)
     mock.getAgentPluginDetails.mockResolvedValue({
       ...emptyDetails,
       pluginId: 'superpowers@anthropic-plugin-directory',
@@ -821,7 +909,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('filters within Popular and retains the original ranks when sorting results', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue(
+    setCatalog(
       groupedCatalog().map((entry) =>
         entry.name === 'agent-sdk-dev' ? { ...entry, description: 'Uses code-review' } : entry,
       ),
@@ -850,23 +938,26 @@ describe('InstallPluginPage', () => {
     }
   })
 
-  it('keeps all excluded component shapes and unknown directory entries searchable', async () => {
+  it('excludes CLI directory entries absent from the remote catalog, including search', async () => {
     const excluded = [
       'frontend-design',
       'context7',
       'api-drift-detector-typescript-contract-checker',
       'unreviewed-plugin',
     ]
-    mock.listAgentAvailablePlugins.mockResolvedValue([
-      catalogEntry(),
-      ...excluded.map((name) =>
-        catalogEntry({
-          pluginId: `${name}@anthropic-plugin-directory`,
-          name,
-          marketplaceName: 'anthropic-plugin-directory',
-        }),
-      ),
-    ])
+    setCatalog(
+      [
+        catalogEntry(),
+        ...excluded.map((name) =>
+          catalogEntry({
+            pluginId: `${name}@anthropic-plugin-directory`,
+            name,
+            marketplaceName: 'anthropic-plugin-directory',
+          }),
+        ),
+      ],
+      [],
+    )
     const user = userEvent.setup()
     renderWithProviders(<InstallPluginPage />)
     await findInstallList()
@@ -874,8 +965,8 @@ describe('InstallPluginPage', () => {
     for (const name of excluded) {
       await user.clear(screen.getByPlaceholderText('搜索插件…'))
       await user.type(screen.getByPlaceholderText('搜索插件…'), name)
-      expect(screen.getByText(name)).toBeInTheDocument()
-      expect(document.querySelectorAll('[data-install-tile]')).toHaveLength(1)
+      expect(screen.queryByText(name)).toBeNull()
+      expect(document.querySelectorAll('[data-install-tile]')).toHaveLength(0)
     }
   })
 
@@ -896,11 +987,12 @@ describe('InstallPluginPage', () => {
   ])(
     'opens a single-entry $group section from its title and returns there from preview details',
     async ({ group, title, name, pluginId }) => {
-      mock.listAgentAvailablePlugins.mockResolvedValue([
+      setCatalog([
         catalogEntry(),
         catalogEntry({
           pluginId: 'superpowers@anthropic-plugin-directory',
           name: 'superpowers',
+          category: 'developer-tools',
           marketplaceName: 'anthropic-plugin-directory',
         }),
       ])
@@ -931,10 +1023,11 @@ describe('InstallPluginPage', () => {
   )
 
   it('shares successful installation state between Popular and category occurrences', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry({
         pluginId: 'superpowers@anthropic-plugin-directory',
         name: 'superpowers',
+        category: 'developer-tools',
         marketplaceName: 'anthropic-plugin-directory',
       }),
     ])
@@ -974,7 +1067,7 @@ describe('InstallPluginPage', () => {
       marketplaceName: 'claude-plugins-official',
       installCount: 1000 + index,
     }))
-    mock.listAgentAvailablePlugins.mockResolvedValue([...directory, ...aliases])
+    setCatalog([...directory, ...aliases])
     mock.installAgentPlugin.mockResolvedValue(undefined)
     mock.getAgentPluginDetails.mockResolvedValue(emptyDetails)
     const user = userEvent.setup()
@@ -1019,7 +1112,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('keeps a successful install visible when installed records have not loaded and refresh fails', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([catalogEntry()])
+    setCatalog([catalogEntry()])
     mock.listAgentPlugins.mockRejectedValue(new Error('unavailable'))
     mock.getAgentPluginDetails.mockResolvedValue(emptyDetails)
     mock.installAgentPlugin.mockResolvedValue(undefined)
@@ -1033,8 +1126,8 @@ describe('InstallPluginPage', () => {
     expect(useCatalogCache.getState().installed).toBeNull()
   })
 
-  it('groups custom marketplaces and leaves unreviewed directory entries searchable', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+  it('groups custom marketplaces alongside remote plugins', async () => {
+    setCatalog([
       catalogEntry(),
       catalogEntry({
         pluginId: 'docs@anthropic-plugin-directory',
@@ -1046,7 +1139,7 @@ describe('InstallPluginPage', () => {
     renderWithProviders(<InstallPluginPage />)
 
     const list = await findInstallList()
-    expect(list.queryByText('docs')).toBeNull()
+    expect(list.getAllByText('docs').length).toBeGreaterThan(0)
     expect(list.getByText('formatter')).toBeInTheDocument()
     expect(document.querySelector('[data-catalog-section="marketplace:acme"]')).toBeInTheDocument()
     // No Public/Community/Personal control anywhere.
@@ -1057,10 +1150,11 @@ describe('InstallPluginPage', () => {
   })
 
   it('shows same-name entries from both sources with independent installation state', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry({
         pluginId: 'superpowers@anthropic-plugin-directory',
         name: 'superpowers',
+        category: 'developer-tools',
         marketplaceName: 'anthropic-plugin-directory',
         installCount: 3000,
       }),
@@ -1096,7 +1190,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('searches across sources without a source selector', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry(),
       catalogEntry({
         pluginId: 'docs@anthropic-plugin-directory',
@@ -1110,14 +1204,14 @@ describe('InstallPluginPage', () => {
 
     const list = await findInstallList()
     await user.type(screen.getByPlaceholderText('搜索插件…'), 'Formats')
-    expect(list.getByText('docs')).toBeInTheDocument()
+    expect(list.getAllByText('docs').length).toBeGreaterThan(0)
     expect(list.getByText('formatter')).toBeInTheDocument()
 
     expect(screen.queryByRole('combobox', { name: '来源' })).toBeNull()
   })
 
   it('finds same-name plugins in each source and installs the selected source', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry({
         pluginId: 'frontend-design@claude-plugins-official',
         name: 'frontend-design',
@@ -1163,7 +1257,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('filters the full catalog by search', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry({ pluginId: 'alpha@acme', name: 'alpha', description: 'Alpha formats' }),
       catalogEntry({ pluginId: 'beta@acme', name: 'beta', description: 'Beta formats' }),
       catalogEntry({
@@ -1187,7 +1281,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('shows exact matches from both sources before other search results', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([
+    setCatalog([
       catalogEntry({
         pluginId: 'related@acme',
         name: 'related',
@@ -1208,6 +1302,7 @@ describe('InstallPluginPage', () => {
       catalogEntry({
         pluginId: 'superpowers@anthropic-plugin-directory',
         name: 'superpowers',
+        category: 'developer-tools',
         marketplaceName: 'anthropic-plugin-directory',
         installCount: undefined,
       }),
@@ -1226,7 +1321,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('toggles enable state from the installed menu', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([catalogEntry()])
+    setCatalog([catalogEntry()])
     mock.listAgentPlugins.mockResolvedValue([installedPlugin()])
     mock.getAgentPluginDetails.mockResolvedValue({
       ...emptyDetails,
@@ -1257,7 +1352,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('omits Open from the installed menu without a homepage', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([catalogEntry()])
+    setCatalog([catalogEntry()])
     mock.listAgentPlugins.mockResolvedValue([installedPlugin()])
     mock.getAgentPluginDetails.mockResolvedValue({
       ...emptyDetails,
@@ -1276,7 +1371,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('uninstalls from the installed menu and flips back to plus', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([catalogEntry()])
+    setCatalog([catalogEntry()])
     mock.listAgentPlugins.mockResolvedValue([installedPlugin()])
     mock.removeAgentPlugin.mockResolvedValue(undefined)
     const user = userEvent.setup()
@@ -1295,7 +1390,7 @@ describe('InstallPluginPage', () => {
   })
 
   it('installs from the plus button and flips the entry to the menu', async () => {
-    mock.listAgentAvailablePlugins.mockResolvedValue([catalogEntry()])
+    setCatalog([catalogEntry()])
     mock.installAgentPlugin.mockResolvedValue(undefined)
     const user = userEvent.setup()
     renderWithProviders(<InstallPluginPage />)

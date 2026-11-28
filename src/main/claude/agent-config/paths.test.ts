@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getCapabilityToggles, setCapabilityToggle } from './capabilities'
+import { claudePluginsDir } from './marketplace-snapshot'
 import { listMcpServers, saveMcpServer } from './mcp-servers'
 import { claudeConfigDir, claudeJsonPath, claudeSettingsPath } from './paths'
 import { setPluginEnabled } from './plugins'
@@ -22,6 +23,7 @@ describe('Claude configuration paths', () => {
     vi.stubEnv('CLAUDE_CONFIG_DIR', undefined)
     vi.spyOn(os, 'homedir').mockReturnValue(path.resolve('/platform-home'))
     expect(claudeConfigDir()).toBe(path.resolve('/platform-home/.claude'))
+    expect(claudePluginsDir()).toBe(path.resolve('/platform-home/.claude/plugins'))
     expect(claudeSettingsPath()).toBe(path.resolve('/platform-home/.claude/settings.json'))
     expect(claudeJsonPath()).toBe(path.resolve('/platform-home/.claude.json'))
   })
@@ -31,6 +33,7 @@ describe('Claude configuration paths', () => {
     vi.stubEnv('CLAUDE_CONFIG_DIR', dir)
     try {
       expect(claudeSkillsDir()).toBe(path.join(dir, 'skills'))
+      expect(claudePluginsDir()).toBe(path.join(dir, 'plugins'))
       expect(claudeSettingsPath()).toBe(path.join(dir, 'settings.json'))
       expect(claudeJsonPath()).toBe(path.join(dir, '.claude.json'))
       await Promise.all([

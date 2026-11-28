@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { type ExecException, type ExecFileOptions, execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { describe, expect, test, vi } from 'vitest'
@@ -18,6 +19,9 @@ import {
 } from './claude/settings'
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }))
+vi.mock('./claude/sdk-binary', () => ({
+  resolveClaudeCodeBinary: async () => '/resolved/claude',
+}))
 
 const existingProvider: ModelProvider = {
   id: 'zhipu',
@@ -212,12 +216,12 @@ describe('Claude desktop service settings', () => {
 
 describe('Claude desktop service agent capability delegation', () => {
   /** Isolates HOME so domain modules never touch the developer's real ~/.claude. */
-  async function withIsolatedHome(run: () => Promise<void>) {
+  async function withIsolatedHome(run: (home: string) => Promise<void>) {
     const home = await mkdtemp(path.join(tmpdir(), 'clotho-svc-'))
     const previousHome = process.env.HOME
     process.env.HOME = home
     try {
-      await run()
+      await run(home)
     } finally {
       if (previousHome === undefined) delete process.env.HOME
       else process.env.HOME = previousHome
@@ -300,6 +304,118 @@ describe('Claude desktop service agent capability delegation', () => {
 
   // Plugin operations spawn the CLI; covered in the dedicated test below.
 
+  test.each(['remote', 'market', 'installed'] as const)(
+    'reads %s plugin details while the CLI is unavailable',
+    async (source) => {
+      await withIsolatedHome(async (home) => {
+        const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+        vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(home, '.claude'))
+        const execFileMock = vi.mocked(execFile)
+        execFileMock.mockReset()
+        execFileMock.mockImplementation(() => {
+          throw new Error('CLI unavailable')
+        })
+        const marketplace = 'anthropic-plugin-directory'
+        const pluginId = `offline-plugin@${marketplace}`
+        const metadata = {
+          name: 'offline-plugin',
+          displayName: 'Remote Plugin',
+          description: 'Remote description',
+          version: '2.0.0',
+          category: 'productivity',
+          source: { marketplace_slug: marketplace },
+        }
+        try {
+          const directory = path.join(home, '.clotho', 'plugins')
+          await mkdir(directory, { recursive: true })
+          await writeFile(path.join(directory, 'index.json'), JSON.stringify([metadata]))
+          const detail = path.join(directory, metadata.name)
+          await mkdir(detail, { recursive: true })
+          await writeFile(
+            path.join(detail, 'index.json'),
+            JSON.stringify({ ...metadata, components: [{ name: 'remote-skill', type: 'skill' }] }),
+          )
+          if (source === 'market') {
+            const snapshot = path.join(
+              home,
+              '.claude',
+              'plugins',
+              'marketplaces',
+              marketplace,
+              '.claude-plugin',
+            )
+            await mkdir(snapshot, { recursive: true })
+            await writeFile(
+              path.join(snapshot, 'marketplace.json'),
+              JSON.stringify({
+                plugins: [
+                  {
+                    ...metadata,
+                    displayName: 'Local Market Plugin',
+                    description: 'Local description',
+                    version: '1.0.0',
+                  },
+                ],
+              }),
+            )
+          }
+          if (source === 'installed') {
+            const installPath = path.join(home, 'installed', '.claude-plugin')
+            await mkdir(installPath, { recursive: true })
+            await writeFile(
+              path.join(installPath, 'plugin.json'),
+              JSON.stringify({
+                displayName: 'Installed Plugin',
+                description: 'Installed description',
+              }),
+            )
+            const pluginsDir = path.join(home, '.claude', 'plugins')
+            await mkdir(pluginsDir, { recursive: true })
+            await writeFile(
+              path.join(pluginsDir, 'installed_plugins.json'),
+              JSON.stringify({
+                version: 2,
+                plugins: {
+                  [pluginId]: [
+                    { version: '1.0.0', scope: 'user', installPath: path.dirname(installPath) },
+                  ],
+                },
+              }),
+            )
+            await writeFile(
+              path.join(home, '.claude', 'settings.json'),
+              JSON.stringify({ enabledPlugins: { [pluginId]: false } }),
+            )
+          }
+          const { service } = createService({ providers: [] })
+          const details = await service.getAgentPluginDetails({ pluginId })
+          expect(details).toMatchObject({
+            pluginId,
+            displayName:
+              source === 'remote'
+                ? 'Remote Plugin'
+                : source === 'market'
+                  ? 'Local Market Plugin'
+                  : 'Installed Plugin',
+            description:
+              source === 'remote'
+                ? 'Remote description'
+                : source === 'market'
+                  ? 'Local description'
+                  : 'Installed description',
+            version: source === 'remote' ? '2.0.0' : '1.0.0',
+            installed: source === 'installed',
+          })
+          if (source === 'installed') expect(details.enabled).toBe(false)
+          expect(execFileMock).not.toHaveBeenCalled()
+        } finally {
+          homedir.mockRestore()
+          vi.unstubAllEnvs()
+        }
+      })
+    },
+  )
+
   test('delegates plugin operations to the CLI with error propagation', async () => {
     await withIsolatedHome(async () => {
       const execFileMock = vi.mocked(execFile)
@@ -328,11 +444,20 @@ describe('Claude desktop service agent capability delegation', () => {
         } else {
           callback(null, '', '')
         }
+        const child = new EventEmitter()
+        queueMicrotask(() => child.emit('exit', 0))
+        return child
       }) as typeof execFile)
       const { service } = createService({ providers: [] })
       await expect(service.listAgentPlugins()).resolves.toEqual([])
       await expect(service.listAgentMarketplaces()).resolves.toEqual([])
       await expect(service.listAgentAvailablePlugins()).resolves.toEqual([])
+      expect(execFileMock).toHaveBeenCalledWith(
+        '/resolved/claude',
+        ['plugin', 'list', '--available', '--json'],
+        expect.any(Object),
+        expect.any(Function),
+      )
       await expect(
         service.setAgentPluginEnabled({ id: 'p@a', enabled: true }),
       ).resolves.toBeUndefined()

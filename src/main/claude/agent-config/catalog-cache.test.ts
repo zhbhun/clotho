@@ -5,7 +5,11 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { readCatalogCacheEntry, resetCatalogCacheMemoForTests } from './catalog-cache'
+import {
+  readCatalogCacheEntry,
+  readCatalogInstallCounts,
+  resetCatalogCacheMemoForTests,
+} from './catalog-cache'
 
 const root = await mkdtemp(path.join(tmpdir(), 'clotho-catalog-'))
 const pluginsDir = path.join(root, 'plugins')
@@ -115,5 +119,37 @@ describe('readCatalogCacheEntry', () => {
     expect((await readCatalogCacheEntry('x@y', pluginsDir))?.components.skills).toEqual([
       { name: 'b' },
     ])
+  })
+})
+
+describe('readCatalogInstallCounts', () => {
+  it('reads zero and counts without requiring components, omitting invalid and missing counts', async () => {
+    await seed({
+      catalog: {
+        plugins: {
+          'a@market': { unique_installs: 123 },
+          'b@market': { unique_installs: 0 },
+          'negative@market': { unique_installs: -1 },
+          'string@market': { unique_installs: '123' },
+          'fraction@market': { unique_installs: 1.5 },
+          'missing@market': {},
+          'null@market': null,
+        },
+      },
+    })
+    expect(await readCatalogInstallCounts(pluginsDir)).toEqual({ 'a@market': 123, 'b@market': 0 })
+  })
+
+  it('returns null for missing or corrupt caches so callers can use the CLI', async () => {
+    expect(await readCatalogInstallCounts(pluginsDir)).toBeNull()
+    await seed({ catalog: { plugins: [] } })
+    expect(await readCatalogInstallCounts(pluginsDir)).toBeNull()
+    await writeFile(cachePath, '{')
+    expect(await readCatalogInstallCounts(pluginsDir)).toBeNull()
+  })
+
+  it('requests CLI fallback when the cache contains no usable install counts', async () => {
+    await seed({ catalog: { plugins: { 'a@m': { unique_installs: '123' } } } })
+    expect(await readCatalogInstallCounts(pluginsDir)).toBeNull()
   })
 })
