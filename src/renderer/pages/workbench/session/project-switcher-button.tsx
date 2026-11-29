@@ -57,6 +57,7 @@ export function ProjectSwitcherButton({
             canExitProject && isExitHovered && 'bg-sidebar-accent text-foreground',
           )}
           data-window-project-title
+          size="sm"
           type="button"
           variant="ghost"
         />

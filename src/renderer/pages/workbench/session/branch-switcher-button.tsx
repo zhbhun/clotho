@@ -50,7 +50,7 @@ export function BranchSwitcherButton({
                   <Button
                     aria-label={t('workbench.branch.switch')}
                     className="shrink-0 text-muted-foreground"
-                    size="icon"
+                    size="icon-sm"
                     type="button"
                     variant="ghost"
                   >

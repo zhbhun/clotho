@@ -63,7 +63,7 @@ export function SessionHistoryButton({
           render={
             <Button
               aria-label={t('workbench.history.title')}
-              size="icon"
+              size="icon-sm"
               variant="ghost"
               className="text-muted-foreground"
             />

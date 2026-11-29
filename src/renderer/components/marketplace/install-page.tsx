@@ -148,7 +148,7 @@ export function InstallPluginPage({
     <section className="flex flex-col gap-4" data-install-page>
       <MarketplaceToolbar target={toolbar}>
         <Input
-          className="w-60 max-w-full"
+          className="w-60 max-w-full in-[.window-titlebar]:h-7"
           placeholder={t('settings.agent.plugins.searchPlaceholder')}
           value={search}
           onChange={(event) => {
@@ -159,7 +159,7 @@ export function InstallPluginPage({
         {sectionId && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon" />}
+              render={<Button variant="ghost" size="icon-sm" />}
               aria-label={t('settings.agent.plugins.sort')}
               title={t('settings.agent.plugins.sort')}
             >

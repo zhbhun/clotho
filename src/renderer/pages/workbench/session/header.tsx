@@ -75,10 +75,10 @@ export function ConversationHeader({
           {...hoverPreviewProps}
           className="app-region-no-drag mr-1.5 shrink-0 self-center"
           icon={SidebarToggleIcon}
-          size="icon"
+          size="icon-sm"
         />
       ) : null}
-      <div className="app-region-no-drag flex h-8 min-w-0 items-center self-center">
+      <div className="app-region-no-drag flex h-7 min-w-0 items-center self-center">
         <ProjectSwitcherButton
           projectMode={projectMode}
           projectName={projectName}

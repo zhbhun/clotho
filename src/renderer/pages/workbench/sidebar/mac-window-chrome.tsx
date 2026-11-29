@@ -20,7 +20,7 @@ export function MacWindowChrome() {
       <SidebarTrigger
         className="app-region-no-drag shrink-0"
         icon={SidebarToggleIcon}
-        size="icon"
+        size="icon-sm"
       />
       <HistoryNavButton
         commandId="workbench.navigation.back"
@@ -61,7 +61,7 @@ function HistoryNavButton({
         data-sidebar={dataSidebar}
         disabled={!isEnabled}
         onClick={() => void dispatchCommand(registry, commandId)}
-        size="icon"
+        size="icon-sm"
         type="button"
         variant="ghost"
       >

@@ -152,7 +152,7 @@ export function MarketplaceListPage({ toolbar }: { toolbar?: HTMLElement | null 
               <Button
                 aria-label={t('settings.agent.plugins.addMarketplace')}
                 className="text-foreground-subtle"
-                size="icon"
+                size="icon-sm"
                 variant="ghost"
                 onClick={openAdd}
               >

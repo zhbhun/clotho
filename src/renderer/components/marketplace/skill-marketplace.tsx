@@ -105,7 +105,7 @@ export function SkillMarketplace({
     <section className="flex flex-col gap-4" data-skill-marketplace>
       <MarketplaceToolbar target={toolbar}>
         <Input
-          className="w-60 max-w-full"
+          className="w-60 max-w-full in-[.window-titlebar]:h-7"
           type="search"
           value={search}
           onChange={(event) => {
@@ -117,7 +117,7 @@ export function SkillMarketplace({
         {sectionId && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon" />}
+              render={<Button variant="ghost" size="icon-sm" />}
               aria-label={t('settings.agent.skillMarket.sort')}
               title={t('settings.agent.skillMarket.sort')}
             >

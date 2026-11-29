@@ -87,7 +87,7 @@ export function MarketplaceSettings({
         className="window-titlebar content-titlebar session-tabs app-region-drag flex h-10 shrink-0 items-center justify-between gap-3 px-4"
         data-has-tabs="true"
       >
-        <TabsList className="app-region-no-drag h-8 shrink-0 gap-1 bg-transparent p-0">
+        <TabsList className="app-region-no-drag shrink-0 gap-1 bg-transparent p-0 group-data-horizontal/tabs:h-7">
           {(
             [
               ['plugins', t('settings.agent.title.plugins'), Puzzle],
@@ -97,7 +97,7 @@ export function MarketplaceSettings({
           ).map(([value, label, Icon]) => (
             <TabsTrigger
               key={value}
-              className="session-tab h-8 min-w-16 flex-none border-0 px-3 font-normal"
+              className="session-tab h-7 min-w-16 flex-none border-0 px-3 font-normal"
               value={value}
             >
               <Icon aria-hidden strokeWidth={1.5} />

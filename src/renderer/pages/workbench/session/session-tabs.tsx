@@ -64,7 +64,7 @@ export function SessionTabs({
       value={activeSessionId ?? ''}
       onValueChange={handleTabChange}
     >
-      <TabsList className="app-region-no-drag min-w-max justify-start gap-1 bg-transparent p-0">
+      <TabsList className="app-region-no-drag min-w-max justify-start gap-1 bg-transparent p-0 group-data-horizontal/tabs:h-7">
         {sessions.map((session, index) => {
           const title = sessionDisplayTitle(session, t)
           const displayTitle = title
@@ -83,7 +83,7 @@ export function SessionTabs({
               onTogglePinSession={onTogglePinSession}
             >
               <div
-                className="session-tab group/tab relative h-8 min-w-16 max-w-60 shrink-0"
+                className="session-tab group/tab relative h-7 min-w-16 max-w-60 shrink-0"
                 data-active={isActive ? 'true' : undefined}
                 ref={isActive ? activeTabRef : undefined}
               >
