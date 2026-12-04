@@ -1,4 +1,5 @@
 import { render, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LocalSession } from '@/shared/session'
@@ -22,6 +23,10 @@ vi.mock('../../services/desktop/client', () => ({
   listenDesktopEvent: vi.fn(() => Promise.resolve(() => {})),
 }))
 
+vi.mock('./components/runtime-boundary', () => ({
+  ClaudeRuntimeBoundary: ({ children }: { children: ReactNode }) => children,
+}))
+
 const PROJECT = {
   id: 'proj-1',
   path: '/Users/test/proj-1',
@@ -41,9 +46,7 @@ const HIST_SESSION = {
 }
 
 const HIST_FILE: LocalSession = {
-  id: 'hist-1',
-  projectId: 'proj-1',
-  projectPath: PROJECT.path,
+  claudeProjectDir: 'clotho-proj-1',
   claudeSessionId: 'hist-1',
   input: {
     prompt: 'saved draft text',
@@ -98,12 +101,18 @@ describe('composer draft restore on startup', () => {
 
     vi.mocked(requestFromDesktop).mockImplementation(async (command, params) => {
       if (command === 'claudeListProjects') return [PROJECT]
-      if (command === 'claudeListSessions') {
-        const projectId = (params as { projectId?: string }).projectId
-        return projectId === PROJECT.id ? [HIST_SESSION] : []
+      if (command === 'sessionList') {
+        return {
+          [HIST_SESSION.id]: {
+            projectId: PROJECT.id,
+            title: HIST_SESSION.title,
+            isDraft: false,
+            createdAt: HIST_SESSION.created_at * 1000,
+            updatedAt: HIST_SESSION.created_at * 1000,
+          },
+        }
       }
       if (command === 'claudeGetProjectGitBranch') return null
-      if (command === 'sessionListDrafts') return {}
       if (command === 'sessionRead') {
         const sessionId = (params as { sessionId?: string }).sessionId
         return sessionId === 'hist-1' ? HIST_FILE : null
@@ -115,7 +124,13 @@ describe('composer draft restore on startup', () => {
       }
       if (command === 'claudeGetSessionMessages') return []
       if (command === 'claudeStartup') {
-        return { cwd: PROJECT.path, commands: [], agents: [], models: [] }
+        return {
+          cwd: PROJECT.path,
+          commands: [],
+          agents: [],
+          models: [],
+          hasClaudeAuthentication: true,
+        }
       }
       return null
     })

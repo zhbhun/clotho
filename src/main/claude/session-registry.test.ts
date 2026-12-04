@@ -395,3 +395,45 @@ describe('session runtime changes', () => {
     expect(onRuntimeChanged).not.toHaveBeenCalled()
   })
 })
+
+describe('project session lifecycle', () => {
+  beforeEach(() => {
+    vi.mocked(startQuery).mockClear()
+    livePending.clear()
+  })
+
+  it('refuses a directory change while any project session is busy, then closes idle queries', async () => {
+    const onRecycled = vi.fn()
+    const registry = createSessionQueryRegistry(sink(), proxyOf(), { onRecycled })
+    const first = await registry.ensure({ sessionId: 'first', options: {} })
+    const firstEvents = decoratedSink()
+    firstEvents.onOutput(first.streamId, {
+      type: 'system',
+      subtype: 'init',
+      session_id: 'claude-first',
+    } as never)
+    const second = await registry.ensure({ sessionId: 'second', options: {} })
+    decoratedSink().onOutput(second.streamId, {
+      type: 'system',
+      subtype: 'init',
+      session_id: 'claude-second',
+    } as never)
+    firstEvents.onOutput(first.streamId, { type: 'user' } as never)
+    await expect(registry.closeSessions(['first', 'second'], true)).rejects.toThrow('running tasks')
+    expect(registry.attach({ sessionId: 'first' })).not.toBeNull()
+    expect(registry.attach({ sessionId: 'second' })).not.toBeNull()
+    firstEvents.onOutput(first.streamId, { type: 'result' } as never)
+    await registry.closeSessions(['first', 'second'], true)
+    expect(registry.attach({ sessionId: 'first' })).toBeNull()
+    expect(registry.attach({ sessionId: 'second' })).toBeNull()
+    expect(onRecycled.mock.calls.flat()).toEqual(['first', 'second'])
+  })
+
+  it('rejects a directory change during initialization but permits project deletion to stop it', async () => {
+    const registry = createSessionQueryRegistry(sink(), proxyOf())
+    await registry.ensure({ sessionId: 'starting', options: {} })
+    await expect(registry.closeSessions(['starting'], true)).rejects.toThrow('running tasks')
+    await registry.closeSessions(['starting'])
+    expect(registry.attach({ sessionId: 'starting' })).toBeNull()
+  })
+})

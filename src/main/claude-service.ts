@@ -21,7 +21,6 @@ import type {
   GetProviderUsageParams,
   ModelProvider,
 } from '@/shared/rpc'
-import type { SessionListFlags } from '@/shared/session'
 
 import {
   getCapabilityToggles,
@@ -99,7 +98,6 @@ import {
   addProjectFromFolder,
   createProject,
   deleteSession,
-  getProjectSessions,
   listClaudeProjects,
   projectPathForId,
   removeProject,
@@ -109,6 +107,9 @@ import {
   setProjectLastOpened,
   updateProject,
 } from './claude/workspace'
+import { getLogger } from './logging/runtime'
+import { createManagedSessions } from './managed-sessions'
+import type { SessionStorage } from './session-storage'
 
 export { buildMainChain, finalizeChain, parseSessionEntries } from './claude/session'
 export {
@@ -118,7 +119,6 @@ export {
   firstUserPrompt,
   textFromContent,
 } from './claude/session-meta'
-export { findProjectPathFromSessions } from './claude/workspace'
 
 /** Merge authenticated Claude models with locally configured providers. */
 async function startupWithProviders(
@@ -149,42 +149,49 @@ export function createClaudeDesktopService(
   events: ClaudeEventSink,
   proxy: ModelProxy,
   settingsStore: SettingsStore,
-  sessionStore?: {
-    sessionOwnership: () => Promise<Record<string, string | null>>
-    sessionRebindProject: (ids: { fromProjectId: string; toProjectId: string }) => Promise<void>
-    sessionSetArchived: (params: {
-      sessions: Array<{ projectId: string; sessionId: string }>
-      archived: boolean
-    }) => Promise<void>
-    sessionSetPinned: (params: {
-      sessions: Array<{
-        projectId: string | null
-        sessionId: string
-        claudeSessionId: string | null
-      }>
-      pinned: boolean
-    }) => Promise<void>
-    sessionSetUnread: (params: {
-      sessions: Array<{
-        projectId: string | null
-        sessionId: string
-        claudeSessionId: string | null
-      }>
-      unread: 'success' | 'error' | null
-    }) => Promise<void>
-    sessionListFlags: () => Promise<Record<string, SessionListFlags>>
-  },
+  sessionStore?: SessionStorage,
   sessionHooks?: {
     /** Fired after a session query was closed because it went idle or was recycled. */
     onSessionRecycled?: (sessionId: string) => void
     /** Fired on every live-shape change of a session query; broadcast to all windows. */
     onSessionRuntimeChanged?: (change: ClaudeSessionRuntimeChanged) => void
+    onSessionIndexChanged?: () => void
   },
 ) {
-  const sessionRegistry = createSessionQueryRegistry(events, proxy, {
-    onRecycled: sessionHooks?.onSessionRecycled,
-    onRuntimeChanged: sessionHooks?.onSessionRuntimeChanged,
-  })
+  const sessionRegistry = createSessionQueryRegistry(
+    {
+      ...events,
+      onOutput(streamId, message) {
+        events.onOutput(streamId, message)
+        void managed
+          ?.recordOutput(streamId, message)
+          .catch((error) =>
+            getLogger('session').error(
+              'session.state_write_failed',
+              'Failed to persist session state',
+              { error },
+            ),
+          )
+      },
+    },
+    proxy,
+    {
+      onRecycled: (sessionId) => {
+        managed?.forgetSession(sessionId)
+        sessionHooks?.onSessionRecycled?.(sessionId)
+      },
+      onRuntimeChanged: sessionHooks?.onSessionRuntimeChanged,
+    },
+  )
+
+  const managed = sessionStore
+    ? createManagedSessions(
+        sessionStore,
+        sessionRegistry,
+        proxy,
+        sessionHooks?.onSessionIndexChanged,
+      )
+    : undefined
 
   async function persistProvider(provider: ModelProvider, operation: 'create' | 'update') {
     const normalizedProvider = normalizeProvider(provider)
@@ -225,8 +232,7 @@ export function createClaudeDesktopService(
     addProjectFromFolder,
     selectProjectFolder,
     createProject,
-    updateProject: (params: ClaudeUpdateProjectParams) =>
-      updateProject(params, undefined, undefined, sessionStore?.sessionRebindProject),
+    updateProject: (params: ClaudeUpdateProjectParams) => updateProject(params),
     removeProject,
     selectFiles,
     getAttachmentPreview,
@@ -238,28 +244,9 @@ export function createClaudeDesktopService(
     searchProjectFiles: projectFileSearch.search,
     getProjectFileOutline: projectFileSearch.getOutline,
     setProjectLastOpened,
-    listSessions: (params: { projectId: string }) =>
-      sessionStore
-        ? sessionStore
-            .sessionOwnership()
-            .then((ownership) => getProjectSessions({ ...params, ownership }))
-            .then((sessions) =>
-              sessionStore.sessionListFlags().then((flags) =>
-                sessions.map((session) => {
-                  const flag = flags[session.id]
-                  if (!flag) return session
-                  return {
-                    ...session,
-                    archived: flag.archived || undefined,
-                    archived_at: flag.archived ? flag.archivedAt : undefined,
-                    unarchived_at: flag.unarchivedAt,
-                    pinned_at: flag.pinnedAt,
-                    unread: flag.unread,
-                  }
-                }),
-              ),
-            )
-        : getProjectSessions(params),
+    listSessions: async (params: { projectId: string }) => {
+      throw new Error(`Session storage is unavailable for project ${params.projectId}`)
+    },
     setSessionsArchived: (params: {
       sessions: Array<{ projectId: string; sessionId: string }>
       archived: boolean
@@ -506,5 +493,6 @@ export function createClaudeDesktopService(
     sessionQueryClose: (sessionId: string) => sessionRegistry.close(sessionId),
     sessionPurgeDeadPairs: (params: ClaudePurgeDeadPairsParams) => purgeDeadPairs(params),
     closeAllSessionQueries: () => sessionRegistry.closeAll(),
+    ...managed,
   }
 }

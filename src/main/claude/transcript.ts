@@ -9,7 +9,7 @@ import type {
 } from '@/shared/rpc'
 
 import { getLogger } from '../logging/runtime'
-import { projectDirNameFromPath } from './sessions'
+import { sessionProjectDir } from './session-files'
 import { claudeDir, projectPathForId } from './workspace'
 
 const logger = getLogger('query')
@@ -75,12 +75,8 @@ function parseEntry(line: string): TranscriptEntry | null {
 }
 
 /** Same directory convention as loadRawSessionEntries: the transcript folder is keyed by the munged project path. */
-async function transcriptProjectDir(projectId: string): Promise<string> {
-  return path.join(
-    claudeDir(),
-    'projects',
-    projectDirNameFromPath(await projectPathForId(projectId)),
-  )
+async function transcriptProjectDir(projectId: string, claudeProjectDir?: string): Promise<string> {
+  return sessionProjectDir(await projectPathForId(projectId), claudeProjectDir, claudeDir())
 }
 
 /**
@@ -95,11 +91,14 @@ export async function dropTrailingTurn({
   sessionId,
   userMessageUuid,
   allowLaterConversation = false,
-}: ClaudeDropTrailingTurnParams): Promise<ClaudeDropTrailingTurnResult> {
+  claudeProjectDir,
+}: ClaudeDropTrailingTurnParams & {
+  claudeProjectDir?: string
+}): Promise<ClaudeDropTrailingTurnResult> {
   assertPathSegment(projectId, 'project id')
   if (sessionId) assertPathSegment(sessionId, 'session id')
 
-  const projectDir = await transcriptProjectDir(projectId)
+  const projectDir = await transcriptProjectDir(projectId, claudeProjectDir)
   const candidates = sessionId
     ? [path.join(projectDir, `${sessionId}.jsonl`)]
     : (await fs.readdir(projectDir).catch(() => []))
@@ -186,11 +185,17 @@ export async function dropTrailingTurn({
 export async function purgeDeadPairs({
   projectId,
   sessionId,
-}: ClaudePurgeDeadPairsParams): Promise<ClaudePurgeDeadPairsResult> {
+  claudeProjectDir,
+}: ClaudePurgeDeadPairsParams & {
+  claudeProjectDir?: string
+}): Promise<ClaudePurgeDeadPairsResult> {
   assertPathSegment(projectId, 'project id')
   assertPathSegment(sessionId, 'session id')
 
-  const transcriptPath = path.join(await transcriptProjectDir(projectId), `${sessionId}.jsonl`)
+  const transcriptPath = path.join(
+    await transcriptProjectDir(projectId, claudeProjectDir),
+    `${sessionId}.jsonl`,
+  )
   const content = await fs.readFile(transcriptPath, 'utf8').catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error

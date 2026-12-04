@@ -86,7 +86,7 @@ export function ProjectForm({
       })
       if (!selectedPath) return
       setProjectPath(selectedPath)
-      if (!nameEditedRef.current) setName(projectNameFromPath(selectedPath))
+      if (!project && !nameEditedRef.current) setName(projectNameFromPath(selectedPath))
     } catch (caught) {
       const key = appErrorKey(caught)
       toast.add({
@@ -140,6 +140,7 @@ export function ProjectForm({
       const saved = project
         ? await claude.updateProject({
             projectId: project.id,
+            path: projectPath,
             name: normalizedName,
             icon: icon ?? null,
             additionalDirectories: additionalDirs,
@@ -159,6 +160,7 @@ export function ProjectForm({
       }
       toast.add({
         title: key ? t(key) : t(isEditing ? 'project.error.save' : 'project.error.create'),
+        ...(!key && caught instanceof Error ? { description: caught.message } : {}),
         type: 'error',
       })
     } finally {
@@ -203,7 +205,7 @@ export function ProjectForm({
 
         <Field data-invalid={Boolean(pathError)}>
           <FieldLabel>{t('project.path')}</FieldLabel>
-          {isEditing ? (
+          {project?.is_home ? (
             <div className="flex h-8 items-center gap-3.5 rounded-lg border border-input bg-input/20 px-2.5 dark:bg-input/30">
               <FolderRoot className="size-4 shrink-0 text-foreground-subtlest" strokeWidth={1.5} />
               <ProjectPath

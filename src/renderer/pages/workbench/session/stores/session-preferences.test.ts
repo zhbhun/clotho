@@ -64,9 +64,7 @@ describe('saveSessionPreferences', () => {
   it('keeps the on-disk session binding when the caller context is stale', async () => {
     const files = new Map<string, LocalSession>()
     files.set('local-1', {
-      id: 'local-1',
-      projectId: 'project-1',
-      projectPath: '/Users/me/project',
+      claudeProjectDir: 'clotho-project-1',
       claudeSessionId: 'claude-bound',
       input: {
         prompt: 'old',
@@ -98,8 +96,7 @@ describe('saveSessionPreferences', () => {
     await persistence.flush()
 
     expect(files.get('local-1')).toMatchObject({
-      projectId: 'project-1',
-      projectPath: '/Users/me/project',
+      claudeProjectDir: 'clotho-project-1',
       claudeSessionId: 'claude-bound',
       input: { prompt: preferences.prompt },
       contextUsage: { anchorMessageId: 'assistant-1' },
@@ -118,8 +115,7 @@ describe('saveSessionPreferences', () => {
     await persistence.flush()
 
     expect(files.get('local-1')).toMatchObject({
-      projectId: 'project-1',
-      projectPath: '/Users/me/project',
+      claudeProjectDir: 'clotho-project-1',
       claudeSessionId: 'claude-bound',
       input: { prompt: preferences.prompt },
     })

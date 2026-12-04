@@ -3,7 +3,13 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ClaudeRuntimeState } from './claude-runtime'
 import type { WebviewLogBatch } from './logging'
 import type { ProviderApiType } from './provider'
-import type { DraftSession, DraftSessionIndex, LocalSession } from './session'
+import type {
+  DraftSession,
+  DraftSessionIndex,
+  LocalSession,
+  SessionIndex,
+  SessionIndexEntry,
+} from './session'
 import type { ShortcutBinding, ShortcutOverrides } from './shortcuts'
 
 /** Settings categories the application menu can deep-link into. */
@@ -155,6 +161,7 @@ export interface ClaudeProject {
   is_home?: boolean
   sessions: string[]
   created_at: number
+  updated_at?: number
   most_recent_session?: number
   last_opened_at?: number
   default_provider_id?: string
@@ -170,6 +177,7 @@ export interface ClaudeCreateProjectParams {
 
 export interface ClaudeUpdateProjectParams {
   projectId: string
+  path?: string
   name: string
   icon?: ProjectIcon | null
   additionalDirectories?: string[]
@@ -190,7 +198,7 @@ export interface ClaudeSession {
   first_prompt?: string
   git_branch?: string
   tag?: string
-  /** SDK lastModified in seconds; drives inactivity checks and recency ordering. */
+  /** Managed session activity in seconds; drives inactivity checks and recency ordering. */
   updated_at?: number
   archived?: boolean
   archived_at?: number
@@ -498,6 +506,8 @@ export type ClaudePermissionMode =
 
 export interface ClaudeOptions {
   cwd?: string
+  /** Internal storage namespace, passed to Claude Code through its process environment. */
+  claudeProjectDir?: string
   sessionId?: string
   resume?: string
   resumeSessionAt?: string
@@ -558,6 +568,7 @@ export interface ClaudeDropTrailingTurnResult {
 export interface ClaudeSampleContextUsageParams {
   cwd?: string
   sessionId?: string
+  claudeProjectDir?: string
   model?: string
   initializeTimeoutMs?: number
 }
@@ -1216,6 +1227,12 @@ export type DesktopRPC = {
         params: { projectId: string }
         response: ClaudeSession[]
       }
+      sessionList: { params: Record<string, never>; response: SessionIndex }
+      sessionCreate: { params: { sessionId: string; entry: SessionIndexEntry }; response: void }
+      sessionUpdate: {
+        params: { sessionId: string; entry: Partial<SessionIndexEntry> }
+        response: void
+      }
       sessionListDrafts: { params: Record<string, never>; response: DraftSessionIndex }
       sessionRead: { params: { sessionId: string }; response: LocalSession | null }
       sessionWrite: {
@@ -1228,7 +1245,7 @@ export type DesktopRPC = {
         params: { sessionId: string; projectId: string | null; claudeSessionId: string }
         response: void
       }
-      sessionDelete: { params: { sessionId: string }; response: void }
+      sessionDelete: { params: { sessionId: string; reusable?: boolean }; response: void }
       sessionDeleteProject: { params: { projectId: string }; response: void }
       claudeGetSessionMessages: {
         params: { sessionId: string; projectId: string }

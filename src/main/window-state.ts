@@ -258,10 +258,79 @@ export function withProjectState(
 export function withoutProjectState(
   states: Record<string, ProjectStateRecord>,
   projectId: string,
+  sessionIds: readonly string[] = [],
 ): Record<string, ProjectStateRecord> {
-  const next = { ...states }
-  delete next[projectId]
-  return next
+  const removed = new Set(sessionIds)
+  return Object.fromEntries(
+    Object.entries(states).flatMap(([id, entry]) => {
+      if (id === projectId) return []
+      const remaining = entry.ui.sessionIds.filter((sessionId) => !removed.has(sessionId))
+      return [
+        [
+          id,
+          {
+            ui: {
+              ...entry.ui,
+              sessionIds: remaining,
+              activeSessionId: removed.has(entry.ui.activeSessionId ?? '')
+                ? (remaining.at(-1) ?? null)
+                : entry.ui.activeSessionId,
+            },
+          },
+        ],
+      ]
+    }),
+  )
+}
+
+/** Removes a project's workspace and sessions everywhere, keeping other windows and geometry. */
+export function withoutProjectWindows(
+  windowsState: WindowsState | undefined,
+  projectId: string,
+  sessionIds: readonly string[] = [],
+): WindowsState {
+  const base = windowsState ?? { openedWindows: [] }
+  const key = `project:${projectId}`
+  const removed = new Set(sessionIds)
+  for (const entry of base.openedWindows) {
+    if (entry.kind !== 'free') continue
+    for (const id of entry.ui.sessionTabsByWorkspace?.[key] ?? []) removed.add(id)
+  }
+  const openedWindows = base.openedWindows.flatMap((entry): StoredWindowState[] => {
+    if (entry.kind === 'project') return entry.projectId === projectId ? [] : [entry]
+    const ui = { ...entry.ui }
+    if (ui.currentWorkspaceKey === key) ui.currentWorkspaceKey = 'claude'
+    if (ui.sessionTabsByWorkspace) {
+      ui.sessionTabsByWorkspace = Object.fromEntries(
+        Object.entries(ui.sessionTabsByWorkspace).flatMap(([workspace, tabs]) =>
+          workspace === key ? [] : [[workspace, tabs.filter((id) => !removed.has(id))]],
+        ),
+      )
+    }
+    if (ui.activeSessionByWorkspace) {
+      ui.activeSessionByWorkspace = Object.fromEntries(
+        Object.entries(ui.activeSessionByWorkspace).flatMap(([workspace, active]) =>
+          workspace === key
+            ? []
+            : [
+                [
+                  workspace,
+                  removed.has(active ?? '')
+                    ? (ui.sessionTabsByWorkspace?.[workspace]?.at(-1) ?? null)
+                    : active,
+                ],
+              ],
+        ),
+      )
+    }
+    return [{ ...entry, ui }]
+  })
+  return {
+    lastActiveWindow: openedWindows.some((entry) => entry.id === base.lastActiveWindow)
+      ? base.lastActiveWindow
+      : undefined,
+    openedWindows,
+  }
 }
 
 export function sanitizeWindowsState(value: unknown): WindowsState | undefined {

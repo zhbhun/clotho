@@ -1,4 +1,4 @@
-export const MIN_CLAUDE_VERSION = '2.1.0'
+export const MIN_CLAUDE_VERSION = '2.1.234'
 export const CLAUDE_INSTALL_GUIDE = 'https://code.claude.com/docs/en/quickstart'
 
 export type ClaudeRuntimePhase =

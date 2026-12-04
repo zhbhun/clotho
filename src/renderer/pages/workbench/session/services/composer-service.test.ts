@@ -96,7 +96,7 @@ describe('hidden draft persistence', () => {
     const write = writes.find((entry) => entry.sessionId === sessionId)
     expect(write?.data.input.prompt).toBe('hello world')
     expect(vi.mocked(requestFromDesktop)).toHaveBeenCalledWith(
-      'sessionUpdateDraft',
+      'sessionUpdate',
       expect.objectContaining({ sessionId }),
     )
     // The draft remains hidden from tabs and history until it materializes.
@@ -112,9 +112,9 @@ describe('hidden draft persistence', () => {
     controller.composerService.setPrompt('first line\nsecond line')
     await persistence.flush()
 
-    expect(vi.mocked(requestFromDesktop)).toHaveBeenCalledWith('sessionUpdateDraft', {
+    expect(vi.mocked(requestFromDesktop)).toHaveBeenCalledWith('sessionUpdate', {
       sessionId,
-      draft: expect.objectContaining({ title: 'first line' }),
+      entry: { title: 'first line', updatedAt: expect.any(Number) },
     })
     controller.dispose()
   })
@@ -129,7 +129,7 @@ describe('hidden draft persistence', () => {
 
     expect(writes).toEqual([])
     expect(vi.mocked(requestFromDesktop)).not.toHaveBeenCalledWith(
-      'sessionUpdateDraft',
+      'sessionUpdate',
       expect.objectContaining({ sessionId }),
     )
     controller.dispose()

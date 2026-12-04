@@ -17,8 +17,12 @@ export function parseClaudeVersion(output: string): string | undefined {
 }
 
 export function isSupportedClaudeVersion(version: string) {
-  const [major, minor] = version.split('.').map(Number)
-  return major > 2 || (major === 2 && minor >= 1)
+  const actual = version.split('.').map(Number)
+  const minimum = MIN_CLAUDE_VERSION.split('.').map(Number)
+  for (let index = 0; index < minimum.length; index++) {
+    if (actual[index] !== minimum[index]) return actual[index] > minimum[index]
+  }
+  return true
 }
 
 export function runVersion(file: string): Promise<string> {

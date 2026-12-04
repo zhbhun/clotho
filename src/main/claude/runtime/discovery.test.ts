@@ -30,11 +30,13 @@ afterEach(async () => {
 })
 
 describe('Claude discovery', () => {
-  it('accepts 2.1.0 and newer without tying the minimum to the SDK patch', () => {
+  it('requires a CLI version supporting fixed project record directories', () => {
     expect(parseClaudeVersion('2.1.0 (Claude Code)\n')).toBe('2.1.0')
     expect(parseClaudeVersion('Unexpected output')).toBeUndefined()
     expect(isSupportedClaudeVersion('2.0.999')).toBe(false)
-    expect(isSupportedClaudeVersion('2.1.0')).toBe(true)
+    expect(isSupportedClaudeVersion('2.1.0')).toBe(false)
+    expect(isSupportedClaudeVersion('2.1.233')).toBe(false)
+    expect(isSupportedClaudeVersion('2.1.234')).toBe(true)
     expect(isSupportedClaudeVersion('2.10.0')).toBe(true)
     expect(isSupportedClaudeVersion('3.0.0')).toBe(true)
   })
@@ -43,8 +45,8 @@ describe('Claude discovery', () => {
     'finds the native launcher even when the GUI PATH lacks it',
     async () => {
       const target = await executable(
-        path.join(home, '.local/share/claude/versions/2.1.0'),
-        '2.1.0',
+        path.join(home, '.local/share/claude/versions/2.1.234'),
+        '2.1.234',
       )
       const directory = path.join(home, '.local/bin')
       await mkdir(directory, { recursive: true })
@@ -52,7 +54,7 @@ describe('Claude discovery', () => {
       expect(await discoverClaude()).toMatchObject({
         phase: 'ready',
         source: 'native',
-        version: '2.1.0',
+        version: '2.1.234',
       })
     },
   )
@@ -61,7 +63,7 @@ describe('Claude discovery', () => {
     'selects a compatible candidate after an old PATH installation',
     async () => {
       await executable(path.join(home, 'old'), '2.0.76')
-      const file = await executable(path.join(home, 'new'), '2.1.1')
+      const file = await executable(path.join(home, 'new'), '2.1.234')
       vi.stubEnv('PATH', [path.join(home, 'old'), path.join(home, 'new')].join(path.delimiter))
       expect(await discoverClaude()).toMatchObject({ phase: 'ready', path: file })
     },

@@ -17,6 +17,7 @@ export interface SessionAgentsView {
 /** Aggregate workflow runs and subagents into the session's agent view state. */
 export function useSessionAgents({
   claudeSessionId,
+  sessionId,
   isActive,
   isMockProject,
   messages,
@@ -24,6 +25,7 @@ export function useSessionAgents({
   rootMessages,
 }: {
   claudeSessionId?: string
+  sessionId?: string
   isActive: boolean
   isMockProject: boolean
   messages: ClaudeMessage[]
@@ -35,7 +37,7 @@ export function useSessionAgents({
     isMockProject,
     messages: rootMessages,
     projectId,
-    sessionId: claudeSessionId,
+    sessionId: isMockProject ? claudeSessionId : sessionId,
   })
   const workflowGroups = useMemo(
     () =>
@@ -72,7 +74,7 @@ export function useSessionAgents({
     isMockProject,
     messages,
     projectId,
-    sessionId: claudeSessionId,
+    sessionId: isMockProject ? claudeSessionId : sessionId,
     workflowGroups,
   })
   const activeMessages = subagentView.selectedSubagent

@@ -1,719 +1,298 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+// @vitest-environment node
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { projectIdFromPath } from './claude/sessions'
+import type { LocalSession, SessionIndexEntry } from '@/shared/session'
+
 import { createSessionStorage } from './session-storage'
 
-test('writes and reads drafts and completion preserves input', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const data = {
-    id: 's1',
-    projectId: 'p',
-    projectPath: '/p',
-    claudeSessionId: null,
-    input: {
-      prompt: 'hi',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  }
-  await store.sessionWrite({
-    sessionId: 's1',
-    data,
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId: 'p', projectPath: '/p' },
-  })
-  // Stored ids predate the digest scheme, so reads recompute them from the path.
-  expect(await store.sessionListDrafts()).toEqual({
-    s1: {
-      title: 'T',
-      createdAt: 1,
-      updatedAt: 2,
-      projectId: projectIdFromPath('/p'),
-      projectPath: '/p',
-    },
-  })
-  await store.sessionCompleteDraft({ sessionId: 's1' })
-  expect(await store.sessionRead({ sessionId: 's1' })).toEqual({
-    ...data,
-    projectId: projectIdFromPath('/p'),
-  })
-  expect(await store.sessionListDrafts()).toEqual({})
+let dir: string
+let store: ReturnType<typeof createSessionStorage>
+
+const state = (claudeSessionId: string | null = null): LocalSession => ({
+  claudeSessionId,
+  claudeProjectDir: 'clotho-project-a',
+  input: {
+    prompt: 'Draft input',
+    attachments: [],
+    model: null,
+    permissionMode: 'default',
+    agent: null,
+  },
+})
+const metadata = (projectId = 'project-a'): SessionIndexEntry => ({
+  projectId,
+  title: 'A managed conversation',
+  isDraft: true,
+  createdAt: 1_790_000_000_000,
+  updatedAt: 1_790_000_001_000,
+})
+async function seed(id = 's1', projectId = 'project-a') {
+  await store.sessionCreate({ sessionId: id, entry: metadata(projectId) })
+  await store.sessionWrite({ sessionId: id, data: state() })
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-state-'))
+  store = createSessionStorage(dir, 'home-project')
+})
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await rm(dir, { force: true, recursive: true })
 })
 
-test('concurrent writes do not lose updates and a corrupt index reads as empty', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const base = (id: string) => ({
-    id,
-    projectId: null,
-    projectPath: null,
-    claudeSessionId: null,
-    input: {
-      prompt: id,
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
+test('keeps list metadata and SDK identity in separate files', async () => {
+  await seed()
+  await store.sessionBindOwner({
+    sessionId: 's1',
+    projectId: 'project-a',
+    claudeSessionId: 'sdk-session',
   })
+  const index = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))
+  const detail = JSON.parse(await readFile(path.join(dir, 's1.json'), 'utf8'))
+  expect(index).toEqual({ s1: metadata() })
+  expect(detail).toEqual(state('sdk-session'))
+  expect(index.s1).not.toHaveProperty('claudeSessionId')
+  expect(index.s1).not.toHaveProperty('claudeProjectDir')
+  expect(detail).not.toHaveProperty('projectId')
+  expect(detail).not.toHaveProperty('projectPath')
+})
+
+test('completion retains the title, timestamps and saved input', async () => {
+  await seed()
+  await store.sessionCompleteDraft({ sessionId: 's1' })
+  expect(await store.sessionList()).toEqual({ s1: { ...metadata(), isDraft: false } })
+  expect(await store.sessionListDrafts()).toEqual({})
+  expect(await store.sessionRead({ sessionId: 's1' })).toEqual(state())
+})
+
+test('serializes concurrent index writes without losing conversations', async () => {
   await Promise.all(
-    ['a', 'b', 'c'].map((id) =>
-      store.sessionWrite({
-        sessionId: id,
-        data: base(id),
-        draft: { title: id, createdAt: 1, updatedAt: 1, projectId: null, projectPath: null },
-      }),
+    ['one', 'two', 'three'].map((sessionId) =>
+      store.sessionCreate({ sessionId, entry: metadata() }),
     ),
   )
-  expect(Object.keys(await store.sessionListDrafts())).toHaveLength(3)
-  await writeFile(path.join(dir, 'index.json'), '{bad')
-  await expect(store.sessionListDrafts()).resolves.toEqual({})
+  expect(Object.keys(await store.sessionList()).sort()).toEqual(['one', 'three', 'two'])
 })
 
-test('malformed index entries are skipped individually', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  await writeFile(
-    path.join(dir, 'drafts.json'),
-    JSON.stringify({
-      good: { title: 'T', createdAt: 1, updatedAt: 2, projectId: null, projectPath: null },
-      'bad entry': { title: 'T', createdAt: 1, updatedAt: 2, projectId: null, projectPath: null },
-      broken: { title: 'T' },
-    }),
-  )
+test('returns index snapshots that cannot mutate stored metadata', async () => {
+  await seed()
+  const result = await store.sessionList()
+  result.s1.title = 'Changed outside storage'
+  delete result.s1
+  expect((await store.sessionList()).s1.title).toBe('A managed conversation')
+})
 
-  await expect(store.sessionListDrafts()).resolves.toEqual({
-    good: { title: 'T', createdAt: 1, updatedAt: 2, projectId: null, projectPath: null },
+test('preserves list flags and creation time when a stale metadata snapshot is saved', async () => {
+  await seed()
+  const now = 1_800_000_000_000
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const sessions = [{ sessionId: 's1' }]
+  await store.sessionSetArchived({ sessions, archived: true })
+  await store.sessionSetPinned({ sessions, pinned: true })
+  await store.sessionSetUnread({ sessions, unread: 'success' })
+  await store.sessionUpdate({
+    sessionId: 's1',
+    entry: { ...metadata(), title: 'Renamed', createdAt: now, updatedAt: now },
   })
-})
-
-test('a legacy session file without an id still reads', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const data = {
-    projectId: 'p',
-    projectPath: '/p',
-    claudeSessionId: null,
-    input: {
-      prompt: 'hi',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  }
-  await writeFile(path.join(dir, 's1.json'), JSON.stringify(data))
-
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toEqual({
-    ...data,
-    projectId: projectIdFromPath('/p'),
+  expect((await store.sessionList()).s1).toMatchObject({
+    title: 'Renamed',
+    createdAt: metadata().createdAt,
+    updatedAt: now,
+    archived: true,
+    archivedAt: now,
+    pinnedAt: now,
+    unread: 'success',
+    unreadAt: now,
   })
+  await store.sessionCreate({ sessionId: 's1', entry: metadata() })
+  expect((await store.sessionList()).s1.updatedAt).toBe(now)
 })
 
-test('a malformed session file reads as missing and can be overwritten', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  await writeFile(path.join(dir, 's1.json'), '{bad')
-
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toBeNull()
-
-  const data = {
-    id: 's1',
-    projectId: null,
-    projectPath: null,
-    claudeSessionId: null,
-    input: {
-      prompt: 'repaired',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  }
-  await store.sessionWrite({ sessionId: 's1', data })
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toEqual(data)
+test('clears flags through their dedicated actions with millisecond unarchive time', async () => {
+  await seed()
+  const sessions = [{ sessionId: 's1' }]
+  vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+  await store.sessionSetArchived({ sessions, archived: true })
+  await store.sessionSetPinned({ sessions, pinned: true })
+  await store.sessionSetUnread({ sessions, unread: 'error' })
+  await store.sessionSetArchived({ sessions, archived: false })
+  await store.sessionSetPinned({ sessions, pinned: false })
+  await store.sessionSetUnread({ sessions, unread: null })
+  expect((await store.sessionList()).s1).toEqual({ ...metadata(), unarchivedAt: 1_800_000_000_000 })
 })
 
-test('project deletion skips a corrupt file instead of aborting', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const data = {
-    id: 'session-a',
+test('does not overwrite an established SDK identity or bucket with a stale input save', async () => {
+  await seed()
+  await store.sessionBindOwner({
+    sessionId: 's1',
     projectId: 'project-a',
-    projectPath: '/project-a',
-    claudeSessionId: null,
-    input: {
-      prompt: 'session A',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
+    claudeSessionId: 'sdk-bound',
+  })
+  await store.sessionWrite({
+    sessionId: 's1',
+    data: {
+      ...state(),
+      claudeProjectDir: 'stale-directory',
+      input: { ...state().input, prompt: 'A newer input' },
     },
-  }
-  await store.sessionWrite({ sessionId: 'session-a', data })
-  await writeFile(path.join(dir, 'corrupt.json'), '{bad')
-
-  // The stored legacy id is matched by its path digest after migration.
-  await store.sessionDeleteProject({ projectId: projectIdFromPath('/project-a') })
-
-  expect(await store.sessionRead({ sessionId: 'session-a' })).toBeNull()
+  })
+  expect(await store.sessionRead({ sessionId: 's1' })).toEqual({
+    ...state('sdk-bound'),
+    input: { ...state().input, prompt: 'A newer input' },
+  })
 })
 
-test('project deletion removes only that project sessions and draft entries', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const session = (sessionId: string, projectId: string, prompt: string) => ({
-    id: sessionId,
-    projectId,
-    projectPath: `/${projectId}`,
-    claudeSessionId: null,
-    input: {
-      prompt,
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  })
-  const draft = (projectId: string, title: string) => ({
-    title,
-    createdAt: 1,
-    updatedAt: 2,
-    projectId,
-    projectPath: `/${projectId}`,
-  })
-
-  await store.sessionWrite({
-    sessionId: 'project-a-draft',
-    data: session('project-a-draft', 'project-a', 'draft A'),
-    draft: draft('project-a', 'Draft A'),
-  })
-  await store.sessionWrite({
-    sessionId: 'project-a-session',
-    data: session('project-a-session', 'project-a', 'session A'),
-  })
-  await store.sessionWrite({
-    sessionId: 'project-b-draft',
-    data: session('project-b-draft', 'project-b', 'draft B'),
-    draft: draft('project-b', 'Draft B'),
-  })
-
-  await store.sessionDeleteProject({ projectId: projectIdFromPath('/project-a') })
-
-  expect(await store.sessionRead({ sessionId: 'project-a-draft' })).toBeNull()
+test('deletes only the indexed project conversations and leaves SDK records intact', async () => {
+  await seed('project-a-session', 'project-a')
+  await seed('project-b-session', 'project-b')
+  const sdkFile = path.join(dir, 'sdk-transcript.jsonl')
+  await writeFile(sdkFile, 'retained SDK content')
+  await writeFile(path.join(dir, 'unindexed.json'), JSON.stringify(state()))
+  await store.sessionDeleteProject({ projectId: 'project-a' })
+  expect(await store.sessionList()).toEqual({ 'project-b-session': metadata('project-b') })
   expect(await store.sessionRead({ sessionId: 'project-a-session' })).toBeNull()
-  expect(await store.sessionRead({ sessionId: 'project-b-draft' })).toEqual({
-    ...session('project-b-draft', 'project-b', 'draft B'),
-    projectId: projectIdFromPath('/project-b'),
-  })
-  expect(await store.sessionListDrafts()).toEqual({
-    'project-b-draft': {
-      ...draft('project-b', 'Draft B'),
-      projectId: projectIdFromPath('/project-b'),
-    },
-  })
+  expect(await store.sessionRead({ sessionId: 'project-b-session' })).toEqual(state())
+  expect(await readFile(sdkFile, 'utf8')).toBe('retained SDK content')
+  expect(await readFile(path.join(dir, 'unindexed.json'), 'utf8')).toContain('clotho-project-a')
 })
 
-test('legacy drafts.json migrates into index.json and keeps ownership out of the draft list', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const legacy = {
-    draft: { title: 'Draft', createdAt: 1, updatedAt: 2, projectId: 'p', projectPath: '/p' },
-  }
-  await writeFile(path.join(dir, 'drafts.json'), JSON.stringify(legacy))
-
-  await expect(store.sessionListDrafts()).resolves.toEqual({
-    draft: {
-      title: 'Draft',
-      createdAt: 1,
-      updatedAt: 2,
-      projectId: projectIdFromPath('/p'),
-      projectPath: '/p',
-    },
-  })
-
-  // A later write persists the index under its new name and flags the draft.
-  await store.sessionUpdateDraft({
-    sessionId: 'draft',
-    draft: {
-      title: 'Draft renamed',
-      createdAt: 1,
-      updatedAt: 3,
-      projectId: 'p',
-      projectPath: '/p',
-    },
-  })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))).toEqual({
-    draft: {
-      title: 'Draft renamed',
-      createdAt: 1,
-      updatedAt: 3,
-      projectId: 'p',
-      projectPath: '/p',
-      isDraft: true,
-    },
-  })
+test('rejects late writes after deleting a project, including new session IDs', async () => {
+  await seed()
+  await store.sessionDeleteProject({ projectId: 'project-a' })
+  await expect(store.sessionWrite({ sessionId: 's1', data: state() })).rejects.toThrow('deleted')
+  await expect(
+    store.sessionCreate({ sessionId: 'late-session', entry: metadata() }),
+  ).rejects.toThrow('deleted')
+  expect(await store.sessionList()).toEqual({})
+  expect(await readdir(dir)).not.toContain('s1.json')
 })
 
-test('completing a draft keeps a stripped ownership entry', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const data = {
-    id: 's1',
-    projectId: projectIdFromPath('/p'),
-    projectPath: '/p',
-    claudeSessionId: null,
-    input: {
-      prompt: 'hi',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  }
-  await store.sessionWrite({
-    sessionId: 's1',
-    data,
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId: data.projectId, projectPath: '/p' },
-  })
-  await store.sessionCompleteDraft({ sessionId: 's1' })
-
-  await expect(store.sessionListDrafts()).resolves.toEqual({})
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))).toEqual({
-    s1: { projectId: data.projectId },
-  })
-  await expect(store.sessionOwnership()).resolves.toEqual({})
-})
-
-test('binding an owner records claude session ownership and hides home sessions', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-
-  await store.sessionBindOwner({ sessionId: 's1', projectId, claudeSessionId: 'claude-1' })
-  await store.sessionBindOwner({ sessionId: 's2', projectId: null, claudeSessionId: 'claude-2' })
-  // Rebinding over a draft entry strips the draft bookkeeping.
-  await store.sessionUpdateDraft({
-    sessionId: 's3',
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId, projectPath: '/p' },
-  })
-  await store.sessionBindOwner({ sessionId: 's3', projectId, claudeSessionId: 'claude-3' })
-
-  await expect(store.sessionOwnership()).resolves.toEqual({
-    'claude-1': projectId,
-    'claude-2': null,
-    'claude-3': projectId,
-  })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s3']).toEqual({
-    projectId,
-    claudeSessionId: 'claude-3',
-  })
-  await expect(store.sessionListDrafts()).resolves.toEqual({})
-})
-
-test('rebinding moves index entries and stored session files to the new project id', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const plainId = projectIdFromPath('/p')
-  const workspaceId = projectIdFromPath('/p', true)
-  const data = (sessionId: string, projectId: string) => ({
-    id: sessionId,
-    projectId,
-    projectPath: '/p',
-    claudeSessionId: null,
-    input: {
-      prompt: 'hi',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  })
-  await store.sessionWrite({
-    sessionId: 's1',
-    data: data('s1', plainId),
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId: plainId, projectPath: '/p' },
-  })
-  await store.sessionWrite({ sessionId: 's2', data: data('s2', workspaceId) })
-
-  await store.sessionRebindProject({ fromProjectId: plainId, toProjectId: workspaceId })
-
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))).toEqual({
-    s1: {
-      projectId: workspaceId,
-      isDraft: true,
-      title: 'T',
-      createdAt: 1,
-      updatedAt: 2,
-      projectPath: '/p',
-    },
-  })
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toEqual(
-    expect.objectContaining({ projectId: workspaceId }),
+test('deleting a single session removes its state and prevents late metadata writes', async () => {
+  await seed()
+  await store.sessionDelete({ sessionId: 's1' })
+  await expect(store.sessionUpdate({ sessionId: 's1', entry: metadata() })).rejects.toThrow(
+    'deleted',
   )
-  await expect(store.sessionRead({ sessionId: 's2' })).resolves.toEqual(
-    expect.objectContaining({ projectId: workspaceId }),
-  )
-})
-
-test('a workspace digest id survives reads instead of being rewritten to the plain digest', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const workspaceId = projectIdFromPath('/p', true)
-  const data = {
-    id: 's1',
-    projectId: workspaceId,
-    projectPath: '/p',
-    claudeSessionId: 'claude-1',
-    input: {
-      prompt: 'hi',
-      attachments: [],
-      model: null,
-      permissionMode: 'default' as const,
-      agent: null,
-    },
-  }
-  await store.sessionWrite({ sessionId: 's1', data })
-
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toEqual(data)
-  await store.sessionBindOwner({
-    sessionId: 's1',
-    projectId: workspaceId,
-    claudeSessionId: 'claude-1',
-  })
-  await expect(store.sessionOwnership()).resolves.toEqual({ 'claude-1': workspaceId })
-})
-
-test('legacy null home ownership reads as the work project id when one is provided', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const workId = projectIdFromPath('/Users/me')
-  const store = createSessionStorage(dir, workId)
-  await store.sessionWrite({
-    sessionId: 's1',
-    data: {
-      id: 's1',
-      projectId: null,
-      projectPath: null,
-      claudeSessionId: 'claude-1',
-      input: {
-        prompt: 'hi',
-        attachments: [],
-        model: null,
-        permissionMode: 'default' as const,
-        agent: null,
-      },
-    },
-  })
-  await store.sessionBindOwner({
-    sessionId: 's1',
-    projectId: null,
-    claudeSessionId: 'claude-1',
-  })
-  await store.sessionUpdateDraft({
-    sessionId: 's2',
-    draft: { title: 'Home chat', createdAt: 1, updatedAt: 2, projectId: null, projectPath: null },
-  })
-
-  await expect(store.sessionOwnership()).resolves.toEqual({ 'claude-1': workId })
-  await expect(store.sessionListDrafts()).resolves.toEqual({
-    s2: expect.objectContaining({ projectId: workId }),
-  })
-  await expect(store.sessionRead({ sessionId: 's1' })).resolves.toEqual(
-    expect.objectContaining({ projectId: workId, claudeSessionId: 'claude-1' }),
-  )
-  // The stored file keeps its legacy null until the next write.
-  expect(
-    JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1'].projectId,
-  ).toBeNull()
-})
-
-test('without a home project id, null ownership stays null', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  await store.sessionBindOwner({
-    sessionId: 's1',
-    projectId: null,
-    claudeSessionId: 'claude-1',
-  })
-
-  await expect(store.sessionOwnership()).resolves.toEqual({ 'claude-1': null })
-})
-
-test('archive marks ride on bound entries and survive draft rebuilds', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  await store.sessionBindOwner({ sessionId: 's1', projectId, claudeSessionId: 'claude-1' })
-
-  await store.sessionSetArchived({
-    sessions: [{ projectId, sessionId: 'claude-1' }],
-    archived: true,
-  })
-  const archivedEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(archivedEntry).toMatchObject({ projectId, claudeSessionId: 'claude-1', archived: true })
-  expect(typeof archivedEntry.archivedAt).toBe('number')
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-1': { archived: true, archivedAt: archivedEntry.archivedAt },
-  })
-
-  // A draft write and its completion rebuild the entry; the mark must survive.
-  await store.sessionWrite({
-    sessionId: 's1',
-    data: {
-      id: 's1',
-      projectId,
-      projectPath: '/p',
-      claudeSessionId: 'claude-1',
-      input: {
-        prompt: 'hi',
-        attachments: [],
-        model: null,
-        permissionMode: 'default' as const,
-        agent: null,
-      },
-    },
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId, projectPath: '/p' },
-  })
-  await store.sessionCompleteDraft({ sessionId: 's1' })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']).toMatchObject({
-    projectId,
-    claudeSessionId: 'claude-1',
-    archived: true,
-  })
-
-  await store.sessionSetArchived({
-    sessions: [{ projectId, sessionId: 'claude-1' }],
-    archived: false,
-  })
-  const unarchivedEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(unarchivedEntry).toMatchObject({ projectId, claudeSessionId: 'claude-1' })
-  expect(unarchivedEntry.archived).toBeUndefined()
-  expect(typeof unarchivedEntry.unarchivedAt).toBe('number')
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-1': { archived: false, unarchivedAt: unarchivedEntry.unarchivedAt },
-  })
-})
-
-test('archiving a never-opened session writes a marker entry that project deletion clears', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  const claudeId = 'a1b2c3d4-0000-4000-8000-000000000001'
-
-  await store.sessionSetArchived({
-    sessions: [{ projectId, sessionId: claudeId }],
-    archived: true,
-  })
-  const markerId = `claude-${claudeId}`
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))[markerId]).toEqual({
-    projectId,
-    claudeSessionId: claudeId,
-    archived: true,
-    archivedAt: expect.any(Number),
-  })
-  // A marker carries no stored conversation payload.
-  await expect(store.sessionRead({ sessionId: markerId })).resolves.toBeNull()
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    [claudeId]: { archived: true, archivedAt: expect.any(Number) },
-  })
-
-  await store.sessionSetArchived({
-    sessions: [{ projectId, sessionId: claudeId }],
-    archived: false,
-  })
-  const marker = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))[markerId]
-  expect(marker).toEqual({
-    projectId,
-    claudeSessionId: claudeId,
-    unarchivedAt: expect.any(Number),
-  })
-  // The pure marker stays: its unarchivedAt is the auto-archive grace record.
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    [claudeId]: { archived: false, unarchivedAt: marker.unarchivedAt },
-  })
-
-  await store.sessionDeleteProject({ projectId })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))).not.toHaveProperty(
-    markerId,
-  )
-})
-
-test('stale unarchive grace is pruned and pure markers dropped', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const staleSeconds = Math.floor((Date.now() - 20 * 24 * 60 * 60 * 1000) / 1000)
-  await writeFile(
-    path.join(dir, 'index.json'),
-    JSON.stringify({
-      bound: { projectId: 'p', claudeSessionId: 'id-claude-1', unarchivedAt: staleSeconds },
-      'claude-id-claude-2': {
-        projectId: 'p',
-        claudeSessionId: 'id-claude-2',
-        unarchivedAt: staleSeconds,
-      },
-      kept: { projectId: 'p', claudeSessionId: 'id-claude-3', archived: true, archivedAt: 1 },
+  await expect(
+    store.sessionBindOwner({
+      sessionId: 's1',
+      projectId: 'project-a',
+      claudeSessionId: 'too-late',
     }),
+  ).rejects.toThrow('deleted')
+  expect(await store.sessionRead({ sessionId: 's1' })).toBeNull()
+})
+
+test('rejects invalid session IDs and malformed metadata without escaping its directory', async () => {
+  await expect(store.sessionWrite({ sessionId: '../outside', data: state() })).rejects.toThrow(
+    'Invalid session id',
   )
-
-  // Archive markers with a claudeSessionId count as bound entries and update in place.
-  await store.sessionSetArchived({
-    sessions: [{ projectId: 'p', sessionId: 'id-claude-3' }],
-    archived: true,
-  })
-  const index = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))
-  expect(index.bound).toEqual({ projectId: 'p', claudeSessionId: 'id-claude-1' })
-  expect(index).not.toHaveProperty('claude-id-claude-2')
-  expect(index.kept).toMatchObject({ claudeSessionId: 'id-claude-3', archived: true })
-  expect(index.kept.archivedAt).toBeGreaterThan(1)
+  await expect(store.sessionRead({ sessionId: 'index' })).rejects.toThrow('Invalid session id')
+  await expect(
+    store.sessionCreate({
+      sessionId: 'invalid',
+      entry: { projectId: 'project-a', title: 'No timestamps' },
+    }),
+  ).rejects.toThrow('metadata')
 })
 
-test('pin marks ride on bound entries and survive draft rebuilds', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  await store.sessionBindOwner({ sessionId: 's1', projectId, claudeSessionId: 'claude-1' })
-  const target = { projectId, sessionId: 'claude-1', claudeSessionId: 'claude-1' }
+test.each([
+  '{bad',
+  'null',
+  '[]',
+  '{}',
+  JSON.stringify({ ...state('sdk-bound'), claudeProjectDir: '../invalid' }),
+  JSON.stringify({ ...state('sdk-bound'), input: {} }),
+])('rejects damaged session state and preserves the original file: %s', async (content) => {
+  await seed()
+  const file = path.join(dir, 's1.json')
+  await writeFile(file, content)
+  const index = await readFile(path.join(dir, 'index.json'), 'utf8')
+  await expect(store.sessionRead({ sessionId: 's1' })).rejects.toThrow('Malformed session data')
+  await expect(store.sessionWrite({ sessionId: 's1', data: state() })).rejects.toThrow(
+    'Malformed session data',
+  )
+  await expect(
+    store.sessionBindOwner({
+      sessionId: 's1',
+      projectId: 'project-a',
+      claudeSessionId: 'replacement',
+    }),
+  ).rejects.toThrow('Malformed session data')
+  expect(await readFile(file, 'utf8')).toBe(content)
+  expect(await readFile(path.join(dir, 'index.json'), 'utf8')).toBe(index)
 
-  await store.sessionSetPinned({ sessions: [target], pinned: true })
-  const pinnedEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(pinnedEntry).toMatchObject({ projectId, claudeSessionId: 'claude-1' })
-  expect(typeof pinnedEntry.pinnedAt).toBe('number')
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-1': { archived: false, pinnedAt: pinnedEntry.pinnedAt },
-  })
+  // An externally repaired file can be read and saved again without restarting.
+  await writeFile(file, JSON.stringify(state('sdk-bound')))
+  expect(await store.sessionRead({ sessionId: 's1' })).toEqual(state('sdk-bound'))
+  await store.sessionWrite({ sessionId: 's1', data: state() })
+  expect(await store.sessionRead({ sessionId: 's1' })).toEqual(state('sdk-bound'))
+})
 
-  // A draft write and its completion rebuild the entry; the pin must survive.
-  await store.sessionWrite({
+test('reports filesystem read errors instead of treating the state as missing', async () => {
+  await store.sessionCreate({ sessionId: 's1', entry: metadata() })
+  const file = path.join(dir, 's1.json')
+  await mkdir(file)
+  await expect(store.sessionRead({ sessionId: 's1' })).rejects.toThrow(
+    'Unable to read session state',
+  )
+  await expect(store.sessionWrite({ sessionId: 's1', data: state() })).rejects.toThrow(
+    'Unable to read session state',
+  )
+  expect((await stat(file)).isDirectory()).toBe(true)
+  expect((await readdir(dir)).sort()).toEqual(['index.json', 's1.json'])
+})
+
+test('treats a genuinely missing file as a new session and allows its first save', async () => {
+  expect(await store.sessionRead({ sessionId: 's1' })).toBeNull()
+  await store.sessionWrite({ sessionId: 's1', data: state() })
+  expect(await store.sessionRead({ sessionId: 's1' })).toEqual(state())
+})
+
+test.each(['{bad', '[]', '{"s1":null}', '{"s1":{"projectId":"p"}}'])(
+  'rejects a malformed index without replacing existing data: %s',
+  async (content) => {
+    await writeFile(path.join(dir, 'index.json'), content)
+    await expect(store.initialize()).rejects.toThrow()
+    await expect(store.sessionUpdate({ sessionId: 'new', entry: metadata() })).rejects.toThrow()
+    expect(await readFile(path.join(dir, 'index.json'), 'utf8')).toBe(content)
+  },
+)
+
+test('merges queued field updates into the latest index without overwriting other metadata', async () => {
+  await seed()
+  const updatedAt = 1_800_000_000_000
+  await Promise.all([
+    store.sessionUpdate({ sessionId: 's1', entry: { title: 'Renamed', customTitle: 'Renamed' } }),
+    store.sessionUpdate({ sessionId: 's1', entry: { updatedAt } }),
+    store.sessionUpdate({ sessionId: 's1', entry: { isDraft: false } }),
+  ])
+  const expected = {
+    s1: { ...metadata(), title: 'Renamed', customTitle: 'Renamed', updatedAt, isDraft: false },
+  }
+  expect(await store.sessionList()).toEqual(expected)
+  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))).toEqual(expected)
+  expect(await createSessionStorage(dir, 'home-project').sessionList()).toEqual(expected)
+})
+
+test('does not replace existing metadata when an earlier creation request is repeated', async () => {
+  await seed()
+  await store.sessionUpdate({
     sessionId: 's1',
-    data: {
-      id: 's1',
-      projectId,
-      projectPath: '/p',
-      claudeSessionId: 'claude-1',
-      input: {
-        prompt: 'hi',
-        attachments: [],
-        model: null,
-        permissionMode: 'default' as const,
-        agent: null,
-      },
-    },
-    draft: { title: 'T', createdAt: 1, updatedAt: 2, projectId, projectPath: '/p' },
+    entry: { title: 'Latest title', customTitle: 'Latest title', isDraft: false },
   })
-  await store.sessionCompleteDraft({ sessionId: 's1' })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']).toMatchObject({
-    projectId,
-    claudeSessionId: 'claude-1',
-    pinnedAt: pinnedEntry.pinnedAt,
+  await store.sessionCreate({ sessionId: 's1', entry: metadata() })
+  expect((await store.sessionList()).s1).toEqual({
+    ...metadata(),
+    title: 'Latest title',
+    customTitle: 'Latest title',
+    isDraft: false,
   })
-
-  await store.sessionSetPinned({ sessions: [target], pinned: false })
-  const unpinnedEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(unpinnedEntry).toMatchObject({ projectId, claudeSessionId: 'claude-1' })
-  expect(unpinnedEntry.pinnedAt).toBeUndefined()
-  await expect(store.sessionListFlags()).resolves.toEqual({ 'claude-1': { archived: false } })
-})
-
-test('pinning a never-started history session records a marker and unpinning drops it', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  const target = { projectId, sessionId: 'claude-9', claudeSessionId: 'claude-9' }
-
-  await store.sessionSetPinned({ sessions: [target], pinned: true })
-  const marker = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['claude-claude-9']
-  expect(marker).toMatchObject({ projectId, claudeSessionId: 'claude-9' })
-  expect(typeof marker.pinnedAt).toBe('number')
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-9': { archived: false, pinnedAt: marker.pinnedAt },
-  })
-
-  await store.sessionSetPinned({ sessions: [target], pinned: false })
-  const index = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))
-  expect(index).not.toHaveProperty('claude-claude-9')
-  await expect(store.sessionListFlags()).resolves.toEqual({})
-})
-
-test('unread marks set, switch, and clear on bound entries', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  await store.sessionBindOwner({ sessionId: 's1', projectId, claudeSessionId: 'claude-1' })
-  const target = { projectId, sessionId: 'claude-1', claudeSessionId: 'claude-1' }
-
-  await store.sessionSetUnread({ sessions: [target], unread: 'success' })
-  const successEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(successEntry.unread).toBe('success')
-  expect(typeof successEntry.unreadAt).toBe('number')
-
-  await store.sessionSetUnread({ sessions: [target], unread: 'error' })
-  const errorEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(errorEntry.unread).toBe('error')
-  expect(errorEntry.unreadAt).toBeGreaterThanOrEqual(successEntry.unreadAt)
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-1': { archived: false, unread: 'error', unreadAt: errorEntry.unreadAt },
-  })
-
-  await store.sessionSetUnread({ sessions: [target], unread: null })
-  const clearedEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s1']
-  expect(clearedEntry.unread).toBeUndefined()
-  expect(clearedEntry.unreadAt).toBeUndefined()
-  await expect(store.sessionListFlags()).resolves.toEqual({ 'claude-1': { archived: false } })
-})
-
-test('a draft pin lands on the draft entry and rides through ownership binding', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'clotho-session-'))
-  const store = createSessionStorage(dir)
-  const projectId = projectIdFromPath('/p')
-  await store.sessionWrite({
-    sessionId: 's2',
-    data: {
-      id: 's2',
-      projectId,
-      projectPath: '/p',
-      claudeSessionId: null,
-      input: {
-        prompt: 'hi',
-        attachments: [],
-        model: null,
-        permissionMode: 'default' as const,
-        agent: null,
-      },
-    },
-    draft: { title: 'Draft', createdAt: 1, updatedAt: 2, projectId, projectPath: '/p' },
-  })
-
-  await store.sessionSetPinned({
-    sessions: [{ projectId, sessionId: 's2', claudeSessionId: null }],
-    pinned: true,
-  })
-  const draftEntry = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s2']
-  expect(draftEntry).toMatchObject({ isDraft: true })
-  expect(typeof draftEntry.pinnedAt).toBe('number')
-  await expect(store.sessionListDrafts()).resolves.toEqual({
-    s2: {
-      title: 'Draft',
-      createdAt: 1,
-      updatedAt: 2,
-      projectId,
-      projectPath: '/p',
-      pinnedAt: draftEntry.pinnedAt,
-    },
-  })
-
-  // Binding a claude id keeps the pin on the same entry.
-  await store.sessionBindOwner({ sessionId: 's2', projectId, claudeSessionId: 'claude-2' })
-  expect(JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))['s2']).toMatchObject({
-    claudeSessionId: 'claude-2',
-    pinnedAt: draftEntry.pinnedAt,
-  })
-  await expect(store.sessionListFlags()).resolves.toEqual({
-    'claude-2': { archived: false, pinnedAt: draftEntry.pinnedAt },
-  })
+  await expect(
+    store.sessionUpdate({ sessionId: 'unknown', entry: { title: 'Orphan' } }),
+  ).rejects.toThrow('Session not found')
 })

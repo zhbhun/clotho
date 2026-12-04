@@ -181,6 +181,33 @@ describe('workbench persistence', () => {
     persistence.stop()
   })
 
+  it('does not echo unread marks imported by a refresh but still saves local transitions', async () => {
+    const setSessionsUnread = vi.fn(async () => undefined)
+    const persistence = startWorkbenchPersistence({
+      describeWindow: async () => FREE_WINDOW,
+      readWindowUi: async () => undefined,
+      writeWindowUi: vi.fn(),
+      setSessionsUnread,
+    })
+    await persistence.ready
+    try {
+      loadCatalog([session('session-1')])
+      // This session is already known locally, so the new catalog mark must
+      // be distinguished from a user action rather than from a new entry.
+      loadCatalog([session('session-1', { unread: 'success' })])
+      expect(useWorkbenchStore.getState().sessionActivity['session-1']).toBe('unread-success')
+      expect(setSessionsUnread).not.toHaveBeenCalled()
+      useWorkbenchStore.getState().selectSession('session-1')
+      expect(setSessionsUnread).toHaveBeenCalledOnce()
+      expect(setSessionsUnread).toHaveBeenCalledWith(
+        [expect.objectContaining({ sessionId: 'session-1' })],
+        null,
+      )
+    } finally {
+      persistence.stop()
+    }
+  })
+
   it('syncs unread transitions to the session index', async () => {
     const setSessionsUnread = vi.fn(async () => undefined)
     const persistence = startWorkbenchPersistence({

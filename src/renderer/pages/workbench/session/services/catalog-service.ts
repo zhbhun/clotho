@@ -4,12 +4,14 @@ import type { SessionController } from '../session-controller'
 export class CatalogService {
   private readonly controller: SessionController
   private refreshRevision = 0
+  private initializationRevision = 0
 
   constructor(controller: SessionController) {
     this.controller = controller
   }
 
   async initialize() {
+    const revision = ++this.initializationRevision
     if (this.controller.isDisposed) return
     const context = this.controller.contextStore.getState()
     const composer = this.controller.composerStore.getState()
@@ -26,7 +28,7 @@ export class CatalogService {
       },
       initializeTimeoutMs: 60_000,
     })
-    if (this.controller.isDisposed) return
+    if (this.controller.isDisposed || revision !== this.initializationRevision) return
     this.controller.modelConfigurationStore.getState().initialize(initialization)
     this.controller.catalogStore.setState({
       availableCommands: initialization.commands,

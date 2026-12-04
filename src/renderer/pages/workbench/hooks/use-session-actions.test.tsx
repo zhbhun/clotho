@@ -45,8 +45,43 @@ beforeEach(() => {
   vi.mocked(requestFromDesktop).mockResolvedValue(undefined)
 })
 
+describe('closing an unsaved draft', () => {
+  it('keeps the tab open on a save error and closes it after a successful retry', async () => {
+    const id = useWorkbenchStore.getState().createDraftSession('project-1')
+    const closeSession = vi.fn()
+    const onError = vi.fn()
+    const composer = {
+      prompt: 'Keep my input',
+      selectedProviderId: null,
+      selectedModelId: null,
+      selectedAgent: null,
+      permissionMode: 'default',
+    }
+    const { result } = setup({
+      closeSession,
+      onError,
+      controllerRegistry: {
+        find: () => ({ composerService: { snapshot: () => composer } }) as never,
+      },
+    })
+    vi.mocked(requestFromDesktop).mockRejectedValueOnce(new Error('Storage unavailable'))
+    await act(() => result.current.closeSession(useWorkbenchStore.getState().sessions[id]))
+    expect(closeSession).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenLastCalledWith(id, {
+      kind: 'draft-close',
+      message: 'Storage unavailable',
+    })
+    expect(useWorkbenchStore.getState().sessions[id]).toMatchObject({
+      isUnsavedDraft: true,
+      isSaving: false,
+    })
+    await act(() => result.current.closeSession(useWorkbenchStore.getState().sessions[id]))
+    expect(closeSession).toHaveBeenCalledWith(id)
+  })
+})
+
 describe('useSessionActions deleteSession on drafts', () => {
-  it('uses the persisted binding when the card lost its in-memory one', async () => {
+  it('passes the local ID so the main process can resolve an unloaded binding', async () => {
     const draftId = useWorkbenchStore.getState().createDraftSession('project-1')
     // A catalog refresh rebuilds draft cards from the index without the binding.
     expect(useWorkbenchStore.getState().sessions[draftId].claudeSessionId).toBeNull()
@@ -75,7 +110,7 @@ describe('useSessionActions deleteSession on drafts', () => {
 
     expect(requestFromDesktop).toHaveBeenCalledWith('claudeDeleteSession', {
       projectId: 'project-1',
-      sessionId: 'bound-claude-id',
+      sessionId: draftId,
     })
   })
 
@@ -94,7 +129,7 @@ describe('useSessionActions deleteSession on drafts', () => {
     })
   })
 
-  it('prefers the in-memory binding when it is present', async () => {
+  it('keeps the local ID even when its SDK ID is already loaded', async () => {
     const draftId = useWorkbenchStore.getState().createDraftSession('project-1')
     useWorkbenchStore.getState().bindClaudeSession(draftId, 'claude-B')
     const { result } = setup()
@@ -105,14 +140,14 @@ describe('useSessionActions deleteSession on drafts', () => {
 
     expect(requestFromDesktop).toHaveBeenCalledWith('claudeDeleteSession', {
       projectId: 'project-1',
-      sessionId: 'claude-B',
+      sessionId: draftId,
     })
     expect(requestFromDesktop).not.toHaveBeenCalledWith('sessionRead', expect.anything())
   })
 })
 
 describe('useSessionActions archive', () => {
-  it('archives by claude id, flags the store, and unpins archived sessions', async () => {
+  it('archives by local ID, flags the store, and unpins archived sessions', async () => {
     useWorkbenchStore.setState({
       sessions: {
         a: storeSession('a', 'claude-a'),
@@ -137,8 +172,8 @@ describe('useSessionActions archive', () => {
     expect(archivedCount).toBe(2)
     expect(requestFromDesktop).toHaveBeenCalledWith('claudeSetSessionsArchived', {
       sessions: [
-        { projectId: 'project-1', sessionId: 'claude-a' },
-        { projectId: 'project-1', sessionId: 'claude-b' },
+        { projectId: 'project-1', sessionId: 'a' },
+        { projectId: 'project-1', sessionId: 'b' },
       ],
       archived: true,
     })
@@ -164,7 +199,7 @@ describe('useSessionActions archive', () => {
 
     expect(unarchivedCount).toBe(1)
     expect(requestFromDesktop).toHaveBeenCalledWith('claudeSetSessionsArchived', {
-      sessions: [{ projectId: 'project-1', sessionId: 'claude-a' }],
+      sessions: [{ projectId: 'project-1', sessionId: 'a' }],
       archived: false,
     })
     const archived = useWorkbenchStore.getState().sessions.a

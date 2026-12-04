@@ -6,6 +6,7 @@ type ActiveMessageEdit = {
   draft: Pick<MessageEditDraft, 'messageId' | 'messageUuid'>
   projectId: string
   sessionId: string
+  localSessionId: string
 }
 
 function isMissingCheckpoint(error: string | undefined) {
@@ -65,6 +66,7 @@ export class MessageEditService {
       },
       projectId: context.projectId,
       sessionId: context.claudeSessionId,
+      localSessionId: context.sessionId,
     }
     this.controller.runtimeStore.setState({ isMessageEditPending: true })
     return this.activeEdit
@@ -112,7 +114,7 @@ export class MessageEditService {
     this.controller.runtimeStore.setState({ runtimeError: null })
     try {
       const anchor = await this.controller.claudeService.getSessionEditAnchor({
-        sessionId: operation.sessionId,
+        sessionId: operation.localSessionId,
         projectId: operation.projectId,
         messageId: draft.messageUuid,
       })
@@ -120,7 +122,7 @@ export class MessageEditService {
         throw new Error('The historical edit is no longer active')
       }
       const preview = await this.controller.claudeService.rewindSessionFiles({
-        sessionId: operation.sessionId,
+        sessionId: operation.localSessionId,
         projectId: operation.projectId,
         userMessageId: draft.messageUuid,
         dryRun: true,
@@ -216,7 +218,7 @@ export class MessageEditService {
       this.controller.runtimeStore.setState({ messageEditDraft: { ...draft, attachments } })
       if (shouldRewindFiles) {
         const result = await this.controller.claudeService.rewindSessionFiles({
-          sessionId: operation.sessionId,
+          sessionId: operation.localSessionId,
           projectId: operation.projectId,
           userMessageId: draft.messageUuid,
           dryRun: false,

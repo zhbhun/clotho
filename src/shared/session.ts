@@ -11,14 +11,9 @@ export interface SessionInput {
 }
 
 export interface LocalSession {
-  /**
-   * Stable conversation id; mirrors the stored file name. Files written before
-   * the field existed omit it, and readers fall back to the file name.
-   */
-  id?: string
-  projectId: string | null
-  projectPath: string | null
   claudeSessionId: string | null
+  /** Fixed Claude storage bucket; independent of the project's current cwd. */
+  claudeProjectDir: string
   input: SessionInput
   contextUsage?: {
     snapshot: ClaudeContextUsageSnapshot
@@ -31,52 +26,36 @@ export interface DraftSession {
   createdAt: number
   updatedAt: number
   projectId: string | null
-  projectPath: string | null
-  /** When the session was pinned (seconds); presence marks it pinned. */
+  /** When the session was pinned (milliseconds); presence marks it pinned. */
   pinnedAt?: number
 }
 
 export type DraftSessionIndex = Record<string, DraftSession>
 
 /**
- * One record per known session in sessions/index.json. A conversation starts
- * as a draft (isDraft plus title and timestamps) and keeps a stripped record
- * after it starts, so the index also carries the session → project-entry
- * ownership used to split folder / workspace histories of one directory.
+ * Clotho's list catalog, keyed by stable local session id. Ownership, titles,
+ * draft state and list marks live here; timestamps use milliseconds.
+ * SDK identity and input state live in the individual session file.
  */
 export interface SessionIndexEntry {
   projectId: string | null
-  projectPath?: string | null
-  claudeSessionId?: string | null
   isDraft?: boolean
   title?: string
+  customTitle?: string
   createdAt?: number
   updatedAt?: number
-  /** Archive mark; may live on a marker entry that has no stored session file. */
+  /** Whether the session is archived. */
   archived?: boolean
-  /** When the session was archived (seconds). */
+  /** Index timestamps use milliseconds. */
   archivedAt?: number
-  /** When the user last unarchived the session (seconds); grants one auto-archive grace period. */
+  /** When the user last unarchived the session (milliseconds); grants one auto-archive grace period. */
   unarchivedAt?: number
-  /** When the session was pinned (seconds); presence marks it pinned. */
+  /** Presence marks the session pinned. */
   pinnedAt?: number
   /** Unread activity kind recorded when a run finished while the session was not active. */
   unread?: 'success' | 'error'
-  /** When the unread mark was recorded (seconds). */
+  /** When the unread mark was recorded (milliseconds). */
   unreadAt?: number
 }
 
 export type SessionIndex = Record<string, SessionIndexEntry>
-
-/**
- * List state of one claude session (archive, pin, unread), gathered from the
- * index by claudeSessionId and merged into listed sessions.
- */
-export interface SessionListFlags {
-  archived: boolean
-  archivedAt?: number
-  unarchivedAt?: number
-  pinnedAt?: number
-  unread?: 'success' | 'error'
-  unreadAt?: number
-}

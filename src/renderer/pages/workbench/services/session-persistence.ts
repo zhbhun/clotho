@@ -19,6 +19,7 @@ export type SessionRecord = {
   projectId?: string | null
   projectPath?: string | null
   claudeSessionId?: string | null
+  claudeProjectDir?: string
   composer: SessionComposer
   contextUsage?: LocalSession['contextUsage']
 }
@@ -28,10 +29,9 @@ type Storage = Pick<typeof claude, 'readLocalSession' | 'writeLocalSession' | 'd
 function fromFile(id: string, data: LocalSession): SessionRecord {
   const separator = data.input.model?.indexOf('/') ?? -1
   return {
-    id: data.id ?? id,
-    projectId: data.projectId,
-    projectPath: data.projectPath,
+    id,
     claudeSessionId: data.claudeSessionId,
+    claudeProjectDir: data.claudeProjectDir,
     composer: {
       prompt: data.input.prompt,
       attachments: data.input.attachments,
@@ -50,10 +50,8 @@ function fromFile(id: string, data: LocalSession): SessionRecord {
 function toFile(record: SessionRecord): LocalSession {
   const input = record.composer
   return {
-    id: record.id,
-    projectId: record.projectId ?? null,
-    projectPath: record.projectPath ?? null,
     claudeSessionId: record.claudeSessionId ?? null,
+    claudeProjectDir: record.claudeProjectDir ?? `clotho-${record.projectId ?? 'work'}`,
     input: {
       prompt: input.prompt,
       attachments: input.attachments ?? [],
@@ -162,11 +160,11 @@ export function createSessionPersistence(storage: Storage = claude) {
         return true
       }).then((changed) => (changed ? scheduleFlush() : undefined))
     },
-    remove(id: string) {
+    remove(id: string, reusable = false) {
       return enqueue(async () => {
         dirty.delete(id)
         removed.add(id)
-        await storage.deleteLocalSession(id)
+        await storage.deleteLocalSession(id, reusable)
         records.delete(id)
         loads.delete(id)
       })

@@ -1,8 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import type { ClaudeSession } from '@/shared/rpc'
-
 import { claude } from '../../../services/claude/claude'
 import { MOCK_PROJECT_ID } from '../../../services/claude/mock/project'
 import { listenDesktopEvent } from '../../../services/desktop/client'
@@ -31,21 +29,6 @@ const HIDDEN_SIDEBAR_PROJECT_IDS = new Set(
   import.meta.env.DEV && DEV_MOCK_PROJECT_ID ? [DEV_MOCK_PROJECT_ID] : [],
 )
 const ignoreSessionError = () => {}
-
-function existingRemoteSessions(projectId: string): ClaudeSession[] {
-  return Object.values(useWorkbenchStore.getState().sessions).flatMap((session) => {
-    if (
-      session.project_id !== projectId ||
-      !session.claudeSessionId ||
-      session.id !== session.claudeSessionId ||
-      session.isDraft
-    ) {
-      return []
-    }
-
-    return [session]
-  })
-}
 
 export function useProjects(
   onSessionError: (sessionId: string, error: SessionError | null) => void = ignoreSessionError,
@@ -187,10 +170,7 @@ export function useProjects(
         .filter((session) =>
           currentProjectId
             ? session.project_id === currentProjectId && !session.isUnsavedDraft
-            : // Home conversations run with the homedir as cwd, so Claude
-              // stores them under a session-discovered project and their
-              // project_id is never empty; list everything instead.
-              !session.isUnsavedDraft,
+            : !session.isUnsavedDraft,
         )
         .toSorted(
           (left, right) =>
@@ -270,72 +250,47 @@ export function useProjects(
     setLoadingProjectSessionIds(new Set(Object.keys(useWorkbenchStore.getState().projects)))
 
     try {
-      const projects = await claude.listProjects()
+      const readCatalog = async () => {
+        const creationRevision = useWorkbenchStore.getState().creationRevision
+        const data = await Promise.all([claude.listProjects(), claude.listLocalSessions()])
+        return { creationRevision, data }
+      }
+      let catalog = await readCatalog()
+      // A creation completed after this read began: reload before applying a
+      // result that could omit it. Later reads can still reflect real deletions.
+      while (
+        requestId === refreshRequestIdRef.current &&
+        catalog.creationRevision !== useWorkbenchStore.getState().creationRevision
+      ) {
+        catalog = await readCatalog()
+      }
       if (requestId !== refreshRequestIdRef.current) return
-      // A project window only ever shows its own project's conversations; the
-      // other projects are listed for switching and nothing more.
+      const [projects, allSessions] = catalog.data
       const scope = useWorkbenchStore.getState()
       const sessionProjects =
         scope.windowKind === 'project'
           ? projects.filter((project) => project.id === scope.pinnedProjectId)
           : projects
-      setLoadingProjectSessionIds(new Set(sessionProjects.map((project) => project.id)))
-      const [sessionResults, branchEntries, allDrafts] = await Promise.all([
-        Promise.all(
-          sessionProjects.map(async (project) => {
-            try {
-              return {
-                error: null,
-                projectId: project.id,
-                sessions: await claude.getProjectSessions(project.id),
-              }
-            } catch (caught) {
-              return {
-                error:
-                  caught instanceof Error
-                    ? caught.message
-                    : 'Failed to load sessions for this project',
-                projectId: project.id,
-                sessions: existingRemoteSessions(project.id),
-              }
-            }
-          }),
-        ),
-        Promise.all(
-          sessionProjects.map(async (project) => {
-            try {
-              return [project.id, await claude.getProjectGitBranch(project.path)] as const
-            } catch {
-              return [project.id, null] as const
-            }
-          }),
-        ),
-        claude.listDraftSessions().catch(() => ({})),
-      ])
-      if (requestId !== refreshRequestIdRef.current) return
-      const drafts =
-        scope.windowKind === 'project'
-          ? Object.fromEntries(
-              Object.entries(allDrafts).filter(
-                ([, draft]) => draft.projectId === scope.pinnedProjectId,
-              ),
-            )
-          : allDrafts
-      const projectSessionErrors = Object.fromEntries(
-        sessionResults.flatMap((result) =>
-          result.error ? [[result.projectId, result.error] as const] : [],
+      const projectIds = new Set(sessionProjects.map((project) => project.id))
+      const index = Object.fromEntries(
+        Object.entries(allSessions).filter(([, session]) =>
+          projectIds.has(session.projectId ?? ''),
         ),
       )
-      replaceCatalog({
-        projects,
-        sessions: Object.fromEntries(
-          sessionResults.map((result) => [result.projectId, result.sessions]),
-        ),
-        branches: Object.fromEntries(branchEntries),
-        drafts,
-      })
-      ensureInitialSession(projectSessionErrors)
-      setProjectSessionErrors(projectSessionErrors)
+      const branches = Object.fromEntries(
+        projects.map((project) => [project.id, scope.projects[project.id]?.gitBranch ?? null]),
+      )
+      replaceCatalog({ projects, sessions: {}, branches, index })
+      ensureInitialSession({})
+      setProjectSessionErrors({})
+      // Branch information is decorative and must not delay the session catalog.
+      void Promise.all(
+        sessionProjects.map(async (project) => {
+          const branch = await claude.getProjectGitBranch(project.path).catch(() => null)
+          if (requestId === refreshRequestIdRef.current)
+            useWorkbenchStore.getState().setProjectGitBranch(project.id, branch)
+        }),
+      )
       setHasLoadedCatalog(true)
     } catch (caught) {
       const error = caught instanceof Error ? caught : new Error('Failed to load Claude projects')
@@ -476,7 +431,6 @@ export function useProjects(
           .map((session) => session.id)
         await Promise.all(sessionIds.map(releaseSessionController))
         await claude.removeProject(projectId)
-        await claude.deleteLocalProjectSessions(projectId)
         if (useWorkbenchStore.getState().currentProjectId === projectId) {
           selectWorkspaceState(null)
         }

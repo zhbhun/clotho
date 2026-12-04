@@ -8,7 +8,7 @@ import type {
   WorkbenchWindowUiState,
   WorkspaceKey,
 } from '@/shared/rpc'
-import type { DraftSessionIndex } from '@/shared/session'
+import type { DraftSessionIndex, SessionIndex } from '@/shared/session'
 
 import { claude } from '../../../services/claude/claude'
 import { getLogger } from '../../../services/logging'
@@ -36,6 +36,8 @@ export interface WorkbenchSession extends ClaudeSession {
    * it materializes (content + navigate away, tab close, or first send).
    */
   isUnsavedDraft?: boolean
+  /** Protect a new session from catalog reads while its initial save is in progress. */
+  isSaving?: boolean
   /** Local drafts use this for activity ordering while created_at stays immutable. */
   updated_at?: number
 }
@@ -45,9 +47,14 @@ export type WorkbenchCatalog = {
   sessions: Record<string, ClaudeSession[]>
   branches: Record<string, string | null>
   drafts?: DraftSessionIndex
+  index?: SessionIndex
 }
 
 type WorkbenchDataState = {
+  /** Catalog imports must not be echoed back to the session index by subscribers. */
+  catalogRevision: number
+  /** Local creations completed since this window started; invalidates earlier reads. */
+  creationRevision: number
   projects: Record<string, WorkbenchProject>
   sessions: Record<string, WorkbenchSession>
   pinnedSessionIds: string[]
@@ -77,6 +84,8 @@ export type WorkbenchState = WorkbenchDataState & {
   touchDraftSession: (sessionId: string) => void
   markSessionStarted: (sessionId: string) => void
   markDraftSaved: (sessionId: string) => void
+  finishDraftSave: (sessionId: string) => void
+  failDraftSave: (sessionId: string) => void
   markSessionDraft: (sessionId: string) => void
   selectWorkspace: (projectId: string | null) => void
   selectHome: (sessionId: string) => void
@@ -265,6 +274,8 @@ function createLocalSessionId() {
 
 function createInitialState(): WorkbenchDataState {
   return {
+    catalogRevision: 0,
+    creationRevision: 0,
     projects: {},
     sessions: {},
     pinnedSessionIds: [],
@@ -298,69 +309,106 @@ function catalogState(
   | 'sessionActivity'
   | 'sessionTabsByWorkspace'
 > {
-  const existingByClaudeId = new Map<string, WorkbenchSession>()
-  for (const session of Object.values(current.sessions)) {
-    if (session.claudeSessionId) existingByClaudeId.set(session.claudeSessionId, session)
-  }
-
   const sessions: Record<string, WorkbenchSession> = {}
   const remoteSessionIdsByProject: Record<string, string[]> = {}
-  for (const project of catalog.projects) {
-    remoteSessionIdsByProject[project.id] = []
-    for (const remoteSession of catalog.sessions[project.id] ?? []) {
-      const existing = existingByClaudeId.get(remoteSession.id)
-      const id = existing?.id ?? remoteSession.id
-      const indexedDraft = catalog.drafts?.[id]
-      const keepsLocalCardMetadata = Boolean(existing?.custom_title)
-      // A session marked started locally stays started: the drafts index in
-      // this catalog may be a stale read from before completeLocalDraft
-      // landed, and re-flagging it would make the persistence subscriber
-      // write the draft entry back.
-      const wasStarted = existing?.isDraft === false
+  const projectById = Object.fromEntries(catalog.projects.map((project) => [project.id, project]))
+  if (catalog.index) {
+    for (const [id, entry] of Object.entries(catalog.index)) {
+      const project = projectById[entry.projectId ?? '']
+      if (!project) continue
       sessions[id] = {
-        ...remoteSession,
-        ...(keepsLocalCardMetadata && existing
-          ? {
-              title: existing.title,
-              ...(existing.custom_title ? { custom_title: existing.custom_title } : {}),
-            }
-          : {}),
         id,
-        claudeSessionId: remoteSession.id,
-        isDraft: wasStarted ? false : Boolean(indexedDraft) || (existing?.isDraft ?? false),
-        ...(indexedDraft && !existing ? { title: indexedDraft.title } : {}),
+        project_id: project.id,
+        project_path: project.path,
+        title: entry.title ?? DEFAULT_SESSION_TITLE,
+        ...(entry.customTitle ? { custom_title: entry.customTitle } : {}),
+        created_at: Math.floor((entry.createdAt ?? 0) / 1000),
+        updated_at: Math.floor((entry.updatedAt ?? entry.createdAt ?? 0) / 1000),
+        claudeSessionId: current.sessions[id]?.claudeSessionId ?? null,
+        isDraft: current.sessions[id]?.isDraft === false ? false : entry.isDraft === true,
+        ...(current.sessions[id]?.isSaving ? { isSaving: true } : {}),
+        ...(current.sessions[id]?.isUnsavedDraft && entry.isDraft === true
+          ? { isUnsavedDraft: true }
+          : {}),
+        ...(entry.archivedAt !== undefined
+          ? { archived: true, archived_at: entry.archivedAt / 1000 }
+          : {}),
+        ...(entry.unarchivedAt !== undefined ? { unarchived_at: entry.unarchivedAt / 1000 } : {}),
+        ...(entry.pinnedAt !== undefined ? { pinned_at: entry.pinnedAt / 1000 } : {}),
+        ...(entry.unread ? { unread: entry.unread } : {}),
       }
-      remoteSessionIdsByProject[project.id].push(id)
     }
-  }
-
-  // Drafts are indexed locally and are not present in Claude's session list.
-  for (const [id, draft] of Object.entries(catalog.drafts ?? {})) {
-    if (sessions[id]) continue
-    sessions[id] = {
-      id,
-      project_id: draft.projectId ?? '',
-      project_path: draft.projectPath ?? '',
-      created_at: Math.floor(draft.createdAt / 1000),
-      updated_at: Math.floor(draft.updatedAt / 1000),
-      title: draft.title,
-      claudeSessionId: null,
-      isDraft: true,
-      ...(draft.pinnedAt !== undefined ? { pinned_at: draft.pinnedAt } : {}),
+    for (const session of Object.values(current.sessions)) {
+      if (
+        (session.isUnsavedDraft || session.isSaving) &&
+        projectById[session.project_id] &&
+        !sessions[session.id]
+      )
+        sessions[session.id] = { ...session, project_path: projectById[session.project_id].path }
     }
-  }
+  } else {
+    const existingByClaudeId = new Map<string, WorkbenchSession>()
+    for (const session of Object.values(current.sessions)) {
+      if (session.claudeSessionId) existingByClaudeId.set(session.claudeSessionId, session)
+    }
 
-  // Do not discard local drafts or sessions just bound locally but not yet present in the backend catalog.
-  for (const session of Object.values(current.sessions)) {
-    const isLocallyIdentified =
-      session.claudeSessionId === null || session.id !== session.claudeSessionId
-    // Home conversations are excluded from every project catalog by session
-    // ownership, so the catalog can never restore them; keep them even when
-    // their local id already is the Claude session id.
-    const isCatalogRecoverable = Boolean(session.project_id)
-    if ((!isLocallyIdentified && isCatalogRecoverable) || sessions[session.id]) continue
+    for (const project of catalog.projects) {
+      remoteSessionIdsByProject[project.id] = []
+      for (const remoteSession of catalog.sessions[project.id] ?? []) {
+        const existing = existingByClaudeId.get(remoteSession.id)
+        const id = existing?.id ?? remoteSession.id
+        const indexedDraft = catalog.drafts?.[id]
+        const keepsLocalCardMetadata = Boolean(existing?.custom_title)
+        // A session marked started locally stays started: the drafts index in
+        // this catalog may be a stale read from before completeLocalDraft
+        // landed, and re-flagging it would make the persistence subscriber
+        // write the draft entry back.
+        const wasStarted = existing?.isDraft === false
+        sessions[id] = {
+          ...remoteSession,
+          ...(keepsLocalCardMetadata && existing
+            ? {
+                title: existing.title,
+                ...(existing.custom_title ? { custom_title: existing.custom_title } : {}),
+              }
+            : {}),
+          id,
+          claudeSessionId: remoteSession.id,
+          isDraft: wasStarted ? false : Boolean(indexedDraft) || (existing?.isDraft ?? false),
+          ...(indexedDraft && !existing ? { title: indexedDraft.title } : {}),
+        }
+        remoteSessionIdsByProject[project.id].push(id)
+      }
+    }
 
-    sessions[session.id] = session
+    // Drafts are indexed locally and are not present in Claude's session list.
+    for (const [id, draft] of Object.entries(catalog.drafts ?? {})) {
+      if (sessions[id]) continue
+      sessions[id] = {
+        id,
+        project_id: draft.projectId ?? '',
+        project_path: projectById[draft.projectId ?? '']?.path ?? '',
+        created_at: Math.floor(draft.createdAt / 1000),
+        updated_at: Math.floor(draft.updatedAt / 1000),
+        title: draft.title,
+        claudeSessionId: null,
+        isDraft: true,
+        ...(draft.pinnedAt !== undefined ? { pinned_at: draft.pinnedAt } : {}),
+      }
+    }
+
+    // Do not discard local drafts or sessions just bound locally but not yet present in the backend catalog.
+    for (const session of Object.values(current.sessions)) {
+      const isLocallyIdentified =
+        session.claudeSessionId === null || session.id !== session.claudeSessionId
+      // Home conversations are excluded from every project catalog by session
+      // ownership, so the catalog can never restore them; keep them even when
+      // their local id already is the Claude session id.
+      const isCatalogRecoverable = Boolean(session.project_id)
+      if ((!isLocallyIdentified && isCatalogRecoverable) || sessions[session.id]) continue
+
+      sessions[session.id] = session
+    }
   }
 
   const projects = Object.fromEntries(
@@ -539,6 +587,7 @@ export const useWorkbenchStore = create<WorkbenchState>()((set, get) => ({
   replaceCatalog: (catalog) =>
     set((state) => ({
       ...catalogState(state, catalog),
+      catalogRevision: state.catalogRevision + 1,
     })),
   createDraftSession: (projectId, title = DEFAULT_SESSION_TITLE) => {
     const id = createLocalSessionId()
@@ -580,7 +629,27 @@ export const useWorkbenchStore = create<WorkbenchState>()((set, get) => ({
       return {
         sessions: {
           ...state.sessions,
-          [sessionId]: { ...session, isUnsavedDraft: false },
+          [sessionId]: { ...session, isUnsavedDraft: false, isSaving: true },
+        },
+      }
+    }),
+  finishDraftSave: (sessionId) =>
+    set((state) => {
+      const session = state.sessions[sessionId]
+      if (!session?.isSaving) return state
+      return {
+        creationRevision: state.creationRevision + 1,
+        sessions: { ...state.sessions, [sessionId]: { ...session, isSaving: false } },
+      }
+    }),
+  failDraftSave: (sessionId) =>
+    set((state) => {
+      const session = state.sessions[sessionId]
+      if (!session?.isSaving) return state
+      return {
+        sessions: {
+          ...state.sessions,
+          [sessionId]: { ...session, isSaving: false, isUnsavedDraft: session.isDraft !== false },
         },
       }
     }),
@@ -773,7 +842,20 @@ export const useWorkbenchStore = create<WorkbenchState>()((set, get) => ({
         next = state.currentSessionId === sessionId ? 'idle' : 'unread-error'
       } else next = 'idle'
 
-      return { sessionActivity: { ...state.sessionActivity, [sessionId]: next } }
+      return {
+        sessionActivity: { ...state.sessionActivity, [sessionId]: next },
+        ...(activity === 'processing' || activity === 'success' || activity === 'error'
+          ? {
+              sessions: {
+                ...state.sessions,
+                [sessionId]: {
+                  ...state.sessions[sessionId],
+                  updated_at: Math.floor(Date.now() / 1000),
+                },
+              },
+            }
+          : {}),
+      }
     }),
   bindClaudeSession: (sessionId, claudeSessionId) => {
     const bound = get().sessions[sessionId]

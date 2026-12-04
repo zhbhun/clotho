@@ -141,7 +141,12 @@ export class SessionController {
   }
 
   syncContext = (context: SessionContext) => {
+    const previous = this.contextStore.getState()
     this.contextStore.getState().syncContext(context)
+    if (previous.projectPath !== context.projectPath) {
+      this.catalogPromise = null
+      this.startCatalogInitialization()
+    }
   }
 
   private persistContextUsageSnapshot(snapshot: ClaudeContextUsageSnapshot | null) {
@@ -153,8 +158,7 @@ export class SessionController {
         // The stored record's association wins over the in-memory context,
         // which can still be mid-hydration; the context only seeds identity
         // fields when this write creates the local file.
-        projectId: record?.projectId ?? context.projectId,
-        projectPath: record?.projectPath ?? context.projectPath,
+        claudeProjectDir: record?.claudeProjectDir ?? `clotho-${context.projectId ?? 'work'}`,
         claudeSessionId: record?.claudeSessionId ?? context.claudeSessionId,
         contextUsage: snapshot
           ? { snapshot, anchorMessageId: this.historyService.usageAnchorId }
@@ -235,6 +239,39 @@ export class SessionController {
     })
   }
 
+  private hydrate() {
+    if (!this.hydratePromise) {
+      const inputBeforeLoad = this.composerStore.getInitialState()
+      this.hydratePromise = this.persistenceService
+        .load(this.options.sessionId)
+        .then((record) => {
+          if (!record || this.disposed) return
+          if (this.composerStore.getState() === inputBeforeLoad)
+            this.composerStore.setState({
+              ...record.composer,
+              attachments: record.composer.attachments ?? [],
+            })
+          if (!this.contextStore.getState().claudeSessionId && record.claudeSessionId) {
+            this.contextStore.setState({ claudeSessionId: record.claudeSessionId })
+            this.options.onBindClaudeSession?.(this.options.sessionId, record.claudeSessionId)
+            this.runtimeStore.setState({ runtimeResume: record.claudeSessionId })
+            this.hasLoadedHistory = false
+          }
+        })
+        .catch((error) => {
+          if (!this.disposed) {
+            this.runtimeStore.setState({
+              isHistoryLoading: false,
+              runtimeStatus: 'error',
+              runtimeError: { kind: 'session-initialize', message: String(error) },
+            })
+          }
+          throw error
+        })
+    }
+    return this.hydratePromise
+  }
+
   initialize = () => {
     if (this.initializePromise) return this.initializePromise
     // Enter the loading state only when there is history to fetch. A fresh
@@ -245,29 +282,14 @@ export class SessionController {
     if (!this.hasLoadedHistory) {
       this.runtimeStore.setState({ isHistoryLoading: true, runtimeStatus: 'loading' })
     }
-    if (!this.hydratePromise) {
-      const inputBeforeLoad = this.composerStore.getState()
-      this.hydratePromise = this.persistenceService.load(this.options.sessionId).then((record) => {
-        if (!record || this.disposed) return
-        if (this.composerStore.getState() === inputBeforeLoad)
-          this.composerStore.setState({
-            ...record.composer,
-            attachments: record.composer.attachments ?? [],
-          })
-        if (!this.contextStore.getState().claudeSessionId && record.claudeSessionId) {
-          this.contextStore.setState({ claudeSessionId: record.claudeSessionId })
-          this.runtimeStore.setState({ runtimeResume: record.claudeSessionId })
-          this.hasLoadedHistory = false
-        }
-      })
-    }
+    const hydration = this.hydrate()
     const context = this.contextStore.getState()
     if (context.isMockProject && this.hasLoadedHistory) {
       this.hasLoadedHistory = false
       this.historyPromise = null
     }
     this.startCatalogInitialization()
-    const promise = this.hydratePromise
+    const promise = hydration
       .then(async () => {
         await this.startHistoryLoad()
         if (this.disposed) return
@@ -314,11 +336,12 @@ export class SessionController {
 
   private submitAfterHistory(send: () => Promise<boolean | void>) {
     if (this.sendPromise) return this.sendPromise
-    if (this.hasLoadedHistory) return this.trackSend(send())
 
     this.runtimeStore.setState({ isSubmitting: true })
     const promise = (async () => {
       try {
+        await this.hydrate()
+        if (this.disposed) return
         await this.startHistoryLoad()
       } catch {
         if (!this.disposed) this.runtimeStore.setState({ isSubmitting: false })

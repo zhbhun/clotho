@@ -3,7 +3,6 @@ import { useCallback } from 'react'
 import { claude } from '../../../services/claude/claude'
 import { getLogger } from '../../../services/logging'
 import { materializeUnsavedDraft } from '../services/session-records'
-import { workbenchSessionPersistence } from '../services/session-records'
 import type { SessionControllerRegistry } from '../session/session-controller-registry'
 import type { SessionError } from '../session/stores/runtime-store'
 import { removeSessionPreferences } from '../session/stores/session-preferences'
@@ -42,20 +41,18 @@ export function useSessionActions(options: SessionActionsOptions) {
   const releaseSessionController = options.releaseSessionController ?? releaseNoop
   const forkSession = useCallback(
     async (session: WorkbenchSession, messageId: string) => {
-      if (!session.claudeSessionId || !session.project_id) return
+      if (session.isDraft || !session.project_id) return
       onError(session.id, null)
 
       try {
         const result = await claude.forkSession({
-          sessionId: session.claudeSessionId,
+          sessionId: session.id,
           projectId: session.project_id,
           messageId,
         })
         await refreshProjects()
 
-        const forkedSession = Object.values(useWorkbenchStore.getState().sessions).find(
-          (candidate) => candidate.claudeSessionId === result.sessionId,
-        )
+        const forkedSession = useWorkbenchStore.getState().sessions[result.sessionId]
         if (!forkedSession) {
           throw new Error('Created branch was not found in the refreshed session list')
         }
@@ -75,22 +72,33 @@ export function useSessionActions(options: SessionActionsOptions) {
   )
 
   const closeSession = useCallback(
-    (session: WorkbenchSession) => {
-      // An ephemeral draft with content becomes a stored draft when its tab
-      // closes; an empty one disappears with the tab.
-      if (session.isUnsavedDraft) {
+    async (session: WorkbenchSession) => {
+      // Keep a typed draft open if its save fails, so its input remains retryable.
+      const current = useWorkbenchStore.getState().sessions[session.id] ?? session
+      if (current.isUnsavedDraft || current.isSaving) {
         const composer = options.controllerRegistry?.find(session.id)?.composerService.snapshot()
-        if (composer && (composer.prompt.trim() || composer.attachments?.length)) {
-          void materializeUnsavedDraft(session.id, composer).catch((error: unknown) =>
+        if (
+          composer &&
+          (current.isSaving || composer.prompt.trim() || composer.attachments?.length)
+        ) {
+          onError(session.id, null)
+          try {
+            await materializeUnsavedDraft(session.id, composer)
+          } catch (error) {
             logger.error('session.draft_materialize_failed', 'Failed to save the draft session', {
               error,
-            }),
-          )
+            })
+            onError(session.id, {
+              kind: 'draft-close',
+              message: error instanceof Error ? error.message : 'Failed to save the draft session',
+            })
+            return
+          }
         }
       }
       closeSessionState(session.id)
     },
-    [closeSessionState, options.controllerRegistry],
+    [closeSessionState, onError, options.controllerRegistry],
   )
 
   const renameSession = useCallback(
@@ -100,18 +108,10 @@ export function useSessionActions(options: SessionActionsOptions) {
       const session = useWorkbenchStore.getState().sessions[sessionId]
       if (!session) throw new Error('Session not found')
 
-      // The only clotho write to a transcript: an explicit user rename of a
-      // started session. Drafts stay local — their title lives in drafts.json.
-      if (session.isDraft !== true) {
-        if (!session.claudeSessionId || !session.project_id) {
-          throw new Error('Session is not ready yet; try again later')
-        }
-        await claude.renameSession({
-          projectId: session.project_id,
-          sessionId: session.claudeSessionId,
-          title: nextTitle,
-        })
-      }
+      await claude.updateLocalSession(sessionId, {
+        title: nextTitle,
+        customTitle: nextTitle,
+      })
       setSessionTitle(sessionId, nextTitle)
     },
     [setSessionTitle],
@@ -130,35 +130,10 @@ export function useSessionActions(options: SessionActionsOptions) {
         // close: detaching the consumer leaves it running in the background.
         await releaseSessionController(sessionId)
         await claude.closeSessionQuery(sessionId)
-        if (session.isDraft !== true) {
-          if (!session.claudeSessionId) {
-            // An unbound local draft only exists in local persistence.
-            await removeSessionPreferences(sessionId)
-            removeSession(sessionId)
-            return
-          }
-          if (!session.project_id) {
-            throw new Error('Session is not ready yet; try again later')
-          }
+        if (session.project_id) {
           await claude.deleteSession({
             projectId: session.project_id,
-            sessionId: session.claudeSessionId,
-          })
-        } else if (session.project_id) {
-          // A cancelled first turn can leave a draft card bound to a Claude
-          // session. The card's in-memory binding can be stale — a catalog
-          // refresh rebuilds draft cards from the index, which does not record
-          // it — so read the persisted record for the freshest value, then
-          // fall back to the draft's own id (a fresh draft binds it as its
-          // Claude session id). deleteSession is idempotent, so probing a
-          // draft that never sent is a harmless no-op.
-          const persisted = session.claudeSessionId
-            ? undefined
-            : await workbenchSessionPersistence.load(sessionId).catch(() => undefined)
-          const boundSessionId = session.claudeSessionId ?? persisted?.claudeSessionId ?? sessionId
-          await claude.deleteSession({
-            projectId: session.project_id,
-            sessionId: boundSessionId,
+            sessionId,
           })
         }
         await removeSessionPreferences(sessionId)
@@ -185,12 +160,12 @@ export function useSessionActions(options: SessionActionsOptions) {
   )
 
   /**
-   * Archivable sessions have a backend identity: drafts live only in the
-   * local index and cannot carry an archive mark.
+   * Drafts keep their current unarchivable behavior; started sessions can be
+   * archived without loading their SDK association.
    */
   const archivableTargets = (sessions: WorkbenchSession[]) =>
     sessions.flatMap((session) =>
-      session.isDraft === true || !session.claudeSessionId || !session.project_id ? [] : [session],
+      session.isDraft === true || !session.project_id ? [] : [session],
     )
 
   const archiveSessions = useCallback(
@@ -201,7 +176,7 @@ export function useSessionActions(options: SessionActionsOptions) {
         await claude.setSessionsArchived({
           sessions: targets.map((session) => ({
             projectId: session.project_id,
-            sessionId: session.claudeSessionId!,
+            sessionId: session.id,
           })),
           archived: true,
         })
@@ -229,7 +204,7 @@ export function useSessionActions(options: SessionActionsOptions) {
         await claude.setSessionsArchived({
           sessions: targets.map((session) => ({
             projectId: session.project_id,
-            sessionId: session.claudeSessionId!,
+            sessionId: session.id,
           })),
           archived: false,
         })

@@ -17,10 +17,8 @@ function storage() {
     }),
   }
 }
-const fileData = (id: string): LocalSession => ({
-  id,
-  projectId: 'project',
-  projectPath: '/project',
+const fileData = (): LocalSession => ({
+  claudeProjectDir: 'clotho-project',
   claudeSessionId: null,
   input: {
     prompt: '/help @src/index.ts',
@@ -30,13 +28,13 @@ const fileData = (id: string): LocalSession => ({
     agent: null,
   },
 })
-const data = fileData('one')
+const data = fileData()
 
 describe('file session persistence', () => {
   it('loads only the opened session and round trips input with a qualified model', async () => {
     const disk = storage()
     disk.files.set('one', data)
-    disk.files.set('two', fileData('two'))
+    disk.files.set('two', fileData())
     const persistence = createSessionPersistence(disk)
     await persistence.initialize()
     expect(disk.readLocalSession).not.toHaveBeenCalled()
@@ -66,7 +64,7 @@ describe('file session persistence', () => {
       })),
     ])
     expect(disk.files.get('one')).toMatchObject({
-      projectId: 'project',
+      claudeProjectDir: 'clotho-project',
       claudeSessionId: 'one',
       input: { prompt: 'next prompt' },
     })
@@ -125,19 +123,6 @@ describe('file session persistence', () => {
     expect(disk.writeLocalSession).not.toHaveBeenCalled()
   })
 
-  it('falls back to the file name when stored data carries no id', async () => {
-    const disk = storage()
-    const legacy = fileData('legacy')
-    delete legacy.id
-    disk.files.set('legacy', legacy)
-    const persistence = createSessionPersistence(disk)
-
-    expect(await persistence.load('legacy')).toMatchObject({
-      id: 'legacy',
-      composer: { prompt: legacy.input.prompt },
-    })
-  })
-
   it('loads a record created after an earlier missing read', async () => {
     const disk = storage()
     const persistence = createSessionPersistence(disk)
@@ -145,8 +130,7 @@ describe('file session persistence', () => {
     expect(await persistence.load('one')).toBeUndefined()
     await persistence.update('one', () => ({
       id: 'one',
-      projectId: data.projectId,
-      projectPath: data.projectPath,
+      claudeProjectDir: data.claudeProjectDir,
       claudeSessionId: data.claudeSessionId,
       composer: {
         prompt: data.input.prompt,

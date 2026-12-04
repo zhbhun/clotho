@@ -35,7 +35,7 @@ export class UsageSampler {
       const model = qualifiedSessionModel({ ...context, ...composer, ...modelConfiguration })
       const snapshot = await this.controller.claudeService.sampleContextUsage({
         ...(context.isHomeMode ? {} : { cwd: context.projectPath ?? undefined }),
-        ...(context.claudeSessionId ? { sessionId: context.claudeSessionId } : {}),
+        ...(context.claudeSessionId ? { sessionId: context.sessionId } : {}),
         ...(model ? { model } : {}),
       })
       if (snapshot) this.controller.usageStore.setState({ snapshot })

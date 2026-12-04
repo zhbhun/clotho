@@ -19,8 +19,8 @@ import type {
   ClaudeWorkflowStatus,
 } from '@/shared/rpc'
 
+import { sessionProjectDir, sessionSdkOptions } from './session-files'
 import type { SessionEntry } from './session-meta'
-import { projectDirNameFromPath } from './sessions'
 import { enrichTaskNotification } from './task-notification'
 import { claudeDir, projectPathForId } from './workspace'
 
@@ -268,13 +268,15 @@ function mergeApiRetryEntries(
   return [...messages, ...retryEntries].sort((a, b) => rawPosition(a) - rawPosition(b))
 }
 
-async function loadRawSessionEntries(sessionId: string, projectPath: string) {
+async function loadRawSessionEntries(
+  sessionId: string,
+  projectPath: string,
+  claudeProjectDir?: string,
+) {
   try {
     assertPathSegment(sessionId, 'session id')
     const transcriptPath = path.join(
-      claudeDir(),
-      'projects',
-      projectDirNameFromPath(projectPath),
+      sessionProjectDir(projectPath, claudeProjectDir, claudeDir()),
       `${sessionId}.jsonl`,
     )
     return parseSessionEntries(await fs.readFile(transcriptPath, 'utf8'))
@@ -286,13 +288,15 @@ async function loadRawSessionEntries(sessionId: string, projectPath: string) {
 export async function loadSessionMessages({
   sessionId,
   projectPath,
+  claudeProjectDir,
 }: {
   sessionId: string
   projectPath: string
+  claudeProjectDir?: string
 }): Promise<ClaudeJsonLine[]> {
   const [messages, entries] = await Promise.all([
-    getSessionMessages(sessionId, { dir: projectPath }),
-    loadRawSessionEntries(sessionId, projectPath),
+    getSessionMessages(sessionId, sessionSdkOptions(projectPath, claudeProjectDir)),
+    loadRawSessionEntries(sessionId, projectPath, claudeProjectDir),
   ])
   const merged = mergeApiRetryEntries(
     mergeLocalCommandResults(
@@ -309,13 +313,16 @@ export async function loadSessionMessages({
 export async function loadSessionHistory({
   sessionId,
   projectId,
+  claudeProjectDir,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
 }) {
   return loadSessionMessages({
     sessionId,
     projectPath: await projectPathForId(projectId),
+    claudeProjectDir,
   })
 }
 
@@ -347,23 +354,23 @@ function parseSubagentMeta(value: string): SubagentMeta {
 export async function listSessionSubagents({
   sessionId,
   projectId,
+  claudeProjectDir,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
 }): Promise<ClaudeSubagent[]> {
   assertPathSegment(projectId, 'project id')
   assertPathSegment(sessionId, 'session id')
   const projectPath = await projectPathForId(projectId)
-  const agentIds = await listSubagents(sessionId, { dir: projectPath })
+  const agentIds = await listSubagents(sessionId, sessionSdkOptions(projectPath, claudeProjectDir))
 
   const subagents = await Promise.all(
     agentIds.map(async (id) => {
       try {
         assertPathSegment(id, 'subagent id')
         const metaPath = path.join(
-          claudeDir(),
-          'projects',
-          projectDirNameFromPath(projectPath),
+          sessionProjectDir(projectPath, claudeProjectDir, claudeDir()),
           sessionId,
           'subagents',
           `agent-${id}.meta.json`,
@@ -389,17 +396,23 @@ export async function listSessionSubagents({
 export async function loadSubagentMessages({
   sessionId,
   projectId,
+  claudeProjectDir,
   agentId,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
   agentId: string
 }): Promise<ClaudeJsonLine[]> {
   assertPathSegment(projectId, 'project id')
   assertPathSegment(sessionId, 'session id')
   assertPathSegment(agentId, 'subagent id')
   const projectPath = await projectPathForId(projectId)
-  const messages = await getSubagentMessages(sessionId, agentId, { dir: projectPath })
+  const messages = await getSubagentMessages(
+    sessionId,
+    agentId,
+    sessionSdkOptions(projectPath, claudeProjectDir),
+  )
   return Promise.all(
     messages.map((message) => enrichTaskNotification(sessionMessageToClaudeJsonLine(message))),
   )
@@ -674,20 +687,26 @@ async function loadLiveWorkflowRun(
 export async function loadWorkflowRuns({
   sessionId,
   projectId,
+  claudeProjectDir,
   runIds,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
   runIds: string[]
 }): Promise<ClaudeWorkflowRun[]> {
   assertPathSegment(projectId, 'project id')
   assertPathSegment(sessionId, 'session id')
   runIds.forEach((runId) => assertPathSegment(runId, 'workflow run id'))
-  const projectDirName = projectDirNameFromPath(await projectPathForId(projectId))
+  const projectDir = sessionProjectDir(
+    await projectPathForId(projectId),
+    claudeProjectDir,
+    claudeDir(),
+  )
 
   const runs = await Promise.all(
     Array.from(new Set(runIds)).map(async (runId) => {
-      const sessionPath = path.join(claudeDir(), 'projects', projectDirName, sessionId)
+      const sessionPath = path.join(projectDir, sessionId)
       const workflowPath = path.join(sessionPath, 'workflows', `${runId}.json`)
       try {
         const run = parseWorkflowRun(await fs.readFile(workflowPath, 'utf8'), runId)
@@ -710,16 +729,22 @@ function assertPathSegment(value: string, label: string) {
 export async function resolveSessionEditAnchor({
   sessionId,
   projectId,
+  claudeProjectDir,
   messageId,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
   messageId: string
 }) {
   assertPathSegment(projectId, 'project id')
   assertPathSegment(sessionId, 'session id')
-  const projectDirName = projectDirNameFromPath(await projectPathForId(projectId))
-  const transcriptPath = path.join(claudeDir(), 'projects', projectDirName, `${sessionId}.jsonl`)
+  const projectDir = sessionProjectDir(
+    await projectPathForId(projectId),
+    claudeProjectDir,
+    claudeDir(),
+  )
+  const transcriptPath = path.join(projectDir, `${sessionId}.jsonl`)
   const transcript = await fs.readFile(transcriptPath, 'utf8')
   return resolveMessageEditAnchor(parseSessionEntries(transcript), messageId)
 }
@@ -727,15 +752,17 @@ export async function resolveSessionEditAnchor({
 export async function forkSessionAtMessage({
   sessionId,
   projectId,
+  claudeProjectDir,
   messageId,
 }: {
   sessionId: string
   projectId: string
+  claudeProjectDir?: string
   messageId: string
 }) {
   const projectPath = await projectPathForId(projectId)
   return sdkForkSession(sessionId, {
-    dir: projectPath,
+    ...sessionSdkOptions(projectPath, claudeProjectDir),
     upToMessageId: messageId,
   })
 }

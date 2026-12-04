@@ -29,6 +29,7 @@ import { sampleContextUsage } from './context-usage'
 import type { ModelProxy } from './model-proxy'
 import { createQueryProcess } from './query-process'
 import { resolveClaudeCodeBinary } from './sdk-binary'
+import { sessionEnvironment } from './session-files'
 import { enrichTaskNotification } from './task-notification'
 
 const logger = getLogger('query')
@@ -332,11 +333,13 @@ async function normalizeOptions(
   options: ClaudeOptions | undefined,
   proxy?: ClaudeProxyConnection,
 ): Promise<Options> {
+  const { claudeProjectDir, ...queryOptions } = options ?? {}
   const qualifiedModel = options?.model
   const isClaudeModel = qualifiedModel?.startsWith('claude/') ?? false
   const isCustomModel = Boolean(qualifiedModel?.includes('/') && !isClaudeModel)
   const normalized: Options = {
-    ...options,
+    ...queryOptions,
+    ...(claudeProjectDir ? { env: sessionEnvironment(claudeProjectDir) } : {}),
     cwd: options?.cwd ?? os.homedir(),
     enableFileCheckpointing: true,
     settings: { env: { ...TOOL_SEARCH_ENV } },
@@ -435,9 +438,11 @@ export async function rewindSessionFiles({
   userMessageId,
   dryRun,
   initializeTimeoutMs = 60_000,
+  claudeProjectDir,
 }: {
   cwd: string
   sessionId: string
+  claudeProjectDir?: string
   userMessageId: string
   dryRun?: boolean
   initializeTimeoutMs?: number
@@ -447,7 +452,7 @@ export async function rewindSessionFiles({
   const sdk = sdkQuery({
     prompt: pendingPrompt(),
     options: {
-      ...(await normalizeOptions({ cwd, resume: sessionId })),
+      ...(await normalizeOptions({ cwd, resume: sessionId, claudeProjectDir })),
       spawnClaudeCodeProcess: process.spawn,
     },
   })
@@ -475,7 +480,13 @@ export async function rewindSessionFiles({
  * process to be ready, takes one sample, and closes the query.
  */
 export async function sampleSessionContextUsage(
-  { cwd, sessionId, model, initializeTimeoutMs = 60_000 }: ClaudeSampleContextUsageParams,
+  {
+    cwd,
+    sessionId,
+    model,
+    claudeProjectDir,
+    initializeTimeoutMs = 60_000,
+  }: ClaudeSampleContextUsageParams & { claudeProjectDir?: string },
   proxy?: ClaudeProxyConnection,
 ): Promise<ClaudeContextUsageSnapshot | null> {
   await applyLoginShellEnv()
@@ -483,7 +494,7 @@ export async function sampleSessionContextUsage(
   const sdk = sdkQuery({
     prompt: pendingPrompt(),
     options: {
-      ...(await normalizeOptions({ cwd, resume: sessionId, model }, proxy)),
+      ...(await normalizeOptions({ cwd, resume: sessionId, model, claudeProjectDir }, proxy)),
       spawnClaudeCodeProcess: process.spawn,
     },
   })

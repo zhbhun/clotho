@@ -815,17 +815,28 @@ export class SendService {
     }
     const context = this.controller.contextStore.getState()
     const composer = this.controller.composerStore.getState()
-    // An ephemeral blank draft becomes a persisted draft on its first send.
-    if (useWorkbenchStore.getState().sessions[context.sessionId]?.isUnsavedDraft) {
-      await materializeUnsavedDraft(
-        context.sessionId,
-        this.controller.composerService.snapshot(),
-      ).catch((error: unknown) =>
+    // A send shares any initial save already started by navigation or tab closing.
+    const session = useWorkbenchStore.getState().sessions[context.sessionId]
+    if (session?.isUnsavedDraft || session?.isSaving) {
+      try {
+        await materializeUnsavedDraft(context.sessionId, this.controller.composerService.snapshot())
+      } catch (error) {
         this.logger.error('session.draft_materialize_failed', 'Failed to save the draft session', {
           error,
-        }),
-      )
+        })
+        if (!this.controller.isDisposed) {
+          this.controller.runtimeStore.setState({
+            runtimeStatus: 'error',
+            runtimeError: {
+              kind: 'message-send',
+              message: error instanceof Error ? error.message : 'Failed to save the draft session',
+            },
+          })
+        }
+        return false
+      }
     }
+    if (this.controller.isDisposed) return false
     const recallMessages = this.controller.historyService.messages()
     const hasRecallToPrepare = this.recalledInput.hasInput()
     let historyPrefix: ClaudeMessage[] | undefined

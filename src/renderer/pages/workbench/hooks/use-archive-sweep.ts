@@ -15,8 +15,8 @@ const SWEEP_INTERVAL_MS = 5 * 60 * 1000
 
 function archivedPayloadOf(sessions: WorkbenchSession[]) {
   return sessions.flatMap((session) =>
-    session.project_id && session.claudeSessionId
-      ? [{ projectId: session.project_id, sessionId: session.claudeSessionId }]
+    session.project_id && !session.isDraft
+      ? [{ projectId: session.project_id, sessionId: session.id }]
       : [],
   )
 }

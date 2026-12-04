@@ -86,6 +86,7 @@ export interface SessionQueryRegistry {
   setModel(params: ClaudeSessionQuerySetModelParams): Promise<ClaudeSessionQuerySetModelResult>
   /** Force-close the session's query regardless of liveness (session deletion). */
   close(sessionId: string): Promise<void>
+  closeSessions(sessionIds: string[], requireIdle?: boolean): Promise<void>
   /** A renderer window started showing the session; its close no longer recycles idle queries. */
   viewOpened(sessionId: string, windowId: string): void
   /** A renderer window stopped showing the session. */
@@ -433,6 +434,7 @@ export function createSessionQueryRegistry(
       const dropped = await dropTrailingTurn({
         projectId,
         sessionId: resume,
+        claudeProjectDir: options?.claudeProjectDir,
         userMessageUuid: dropFromMessageUuid,
         // The edit restarts from the edited message, so later turns are
         // deliberately discarded; a recall would refuse them as newer
@@ -448,6 +450,7 @@ export function createSessionQueryRegistry(
       const purged: ClaudePurgeDeadPairsResult = await purgeDeadPairs({
         projectId,
         sessionId: resume,
+        claudeProjectDir: options?.claudeProjectDir,
       })
       if (purged.removedSession) resume = null
     }
@@ -560,6 +563,35 @@ export function createSessionQueryRegistry(
         const entry = entries.get(sessionId)
         if (entry) await teardown(entry, false)
       }),
+    async closeSessions(sessionIds, requireIdle = false) {
+      if (requireIdle) {
+        const busy = sessionIds.some((id) => {
+          const entry = entries.get(id)
+          return entry && (entry.state.status === 'starting' || !gateFor(entry).canRecycle)
+        })
+        if (busy)
+          throw new Error(
+            'Wait for this project’s running tasks to finish before changing its directory.',
+          )
+      }
+      await Promise.all(
+        sessionIds.map((id) =>
+          chain(id, async () => {
+            const entry = entries.get(id)
+            if (
+              entry &&
+              requireIdle &&
+              (entry.state.status === 'starting' || !gateFor(entry).canRecycle)
+            ) {
+              throw new Error(
+                'Wait for this project’s running tasks to finish before changing its directory.',
+              )
+            }
+            if (entry) await teardown(entry, true)
+          }),
+        ),
+      )
+    },
     hasLiveQuery(claudeSessionId: string): boolean {
       for (const entry of entries.values()) {
         if (entry.state.claudeSessionId === claudeSessionId && entry.state.status !== 'dead') {

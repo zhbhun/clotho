@@ -2,8 +2,12 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { SessionIndex } from '@/shared/session'
+
+import { claude } from '../../../services/claude/claude'
 import { requestFromDesktop } from '../../../services/desktop/client'
 import { sessionPersistence } from '../services/session-persistence'
+import { materializeUnsavedDraft } from '../services/session-records'
 import { useWorkbenchStore } from '../stores/workbench-store'
 import { useProjects } from './use-projects'
 
@@ -28,6 +32,16 @@ const REMOTE_SESSION = {
   title: 'Original title',
 }
 
+const INDEX = {
+  [REMOTE_SESSION.id]: {
+    projectId: PROJECT.id,
+    title: REMOTE_SESSION.title,
+    isDraft: false,
+    createdAt: REMOTE_SESSION.created_at * 1000,
+    updatedAt: REMOTE_SESSION.created_at * 1000,
+  },
+}
+
 const SECOND_PROJECT = {
   id: 'project-2',
   path: '/workspace/project-2',
@@ -50,6 +64,7 @@ beforeEach(async () => {
   useWorkbenchStore.getState().reset()
   vi.mocked(requestFromDesktop).mockImplementation(async (command, params) => {
     if (command === 'claudeListProjects') return [PROJECT, WORK_PROJECT]
+    if (command === 'sessionList') return INDEX
     if (command === 'claudeListSessions') {
       const { projectId } = params as { projectId: string }
       return projectId === PROJECT.id ? [REMOTE_SESSION] : []
@@ -61,6 +76,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.mocked(requestFromDesktop).mockReset()
+  vi.restoreAllMocks()
   useWorkbenchStore.getState().reset()
 })
 
@@ -76,57 +92,53 @@ describe('useProjects session actions', () => {
     expect(result.current.projects.find((project) => project.is_home)?.id).toBe(WORK_PROJECT.id)
   })
 
-  it('keeps a single project session failure out of the global startup error', async () => {
-    vi.mocked(requestFromDesktop).mockImplementation(async (command, params) => {
-      if (command === 'claudeListProjects') return [PROJECT, SECOND_PROJECT]
-      if (command === 'claudeListSessions') {
-        const { projectId } = params as { projectId: string }
-        if (projectId === SECOND_PROJECT.id) throw new Error('Project sessions failed')
-        return [REMOTE_SESSION]
-      }
-      if (command === 'claudeGetProjectGitBranch') return null
-      return undefined
-    })
-
+  it('loads the local index once without enumerating SDK sessions or input files', async () => {
     const { result } = renderHook(() => useProjects())
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
 
-    expect(result.current.isInitialLoading).toBe(true)
-    await waitFor(() => expect(result.current.isInitialLoading).toBe(false))
-    expect(result.current.projectListError).toBeNull()
-    expect(result.current.projectSessionErrors).toEqual({
-      [SECOND_PROJECT.id]: 'Project sessions failed',
+    expect(requestFromDesktop).toHaveBeenCalledWith('sessionList', {})
+    expect(
+      vi.mocked(requestFromDesktop).mock.calls.filter(([name]) => name === 'sessionList'),
+    ).toHaveLength(1)
+    expect(requestFromDesktop).not.toHaveBeenCalledWith('claudeListSessions', expect.anything())
+    expect(requestFromDesktop).not.toHaveBeenCalledWith('sessionRead', expect.anything())
+    expect(useWorkbenchStore.getState().sessions[REMOTE_SESSION.id]).toMatchObject({
+      title: REMOTE_SESSION.title,
+      claudeSessionId: null,
+      isDraft: false,
     })
-    expect(result.current.projects.map((project) => project.id)).toEqual(
-      expect.arrayContaining([PROJECT.id, SECOND_PROJECT.id]),
-    )
   })
 
-  it('clears a project session error after a successful retry', async () => {
+  it('reports an index read failure and recovers on retry', async () => {
     let shouldFail = true
-    vi.mocked(requestFromDesktop).mockImplementation(async (command, params) => {
+    vi.mocked(requestFromDesktop).mockImplementation(async (command) => {
       if (command === 'claudeListProjects') return [PROJECT]
-      if (command === 'claudeListSessions') {
-        const { projectId } = params as { projectId: string }
-        if (projectId === PROJECT.id && shouldFail) {
-          throw new Error('Project sessions failed')
-        }
-        return [REMOTE_SESSION]
+      if (command === 'sessionList') {
+        if (shouldFail) throw new Error('Session index unavailable')
+        return INDEX
       }
       if (command === 'claudeGetProjectGitBranch') return null
       return undefined
     })
 
     const { result } = renderHook(() => useProjects())
-    await waitFor(() =>
-      expect(result.current.projectSessionErrors).toEqual({
-        [PROJECT.id]: 'Project sessions failed',
-      }),
-    )
-
+    await waitFor(() => expect(result.current.projectListError).toBe('Session index unavailable'))
     shouldFail = false
     await act(() => result.current.refreshProjects())
+    expect(result.current.projectListError).toBeNull()
+    expect(useWorkbenchStore.getState().sessions[REMOTE_SESSION.id]).toBeDefined()
+  })
 
-    expect(result.current.projectSessionErrors).toEqual({})
+  it('shows the catalog while git branch loading is pending', async () => {
+    vi.mocked(requestFromDesktop).mockImplementation(async (command) => {
+      if (command === 'claudeListProjects') return [PROJECT]
+      if (command === 'sessionList') return INDEX
+      if (command === 'claudeGetProjectGitBranch') return new Promise(() => {})
+      return undefined
+    })
+    const { result } = renderHook(() => useProjects())
+    await waitFor(() => expect(result.current.hasLoadedCatalog).toBe(true))
+    expect(result.current.isLoading).toBe(false)
     expect(useWorkbenchStore.getState().sessions[REMOTE_SESSION.id]).toBeDefined()
   })
 
@@ -149,6 +161,7 @@ describe('useProjects session actions', () => {
         pendingProjectLists.push({ promise, resolve })
         return promise
       }
+      if (command === 'sessionList') return INDEX
       if (command === 'claudeListSessions') {
         const { projectId } = params as { projectId: string }
         return projectId === PROJECT.id ? [REMOTE_SESSION] : []
@@ -182,6 +195,64 @@ describe('useProjects session actions', () => {
     expect(result.current.isLoading).toBe(false)
   })
 
+  it('reloads a catalog read that predates creation and later closes a remotely deleted tab', async () => {
+    const { result } = renderHook(() => useProjects())
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    let latest: SessionIndex = { ...INDEX }
+    let finishProjects!: (projects: (typeof PROJECT)[]) => void
+    const delayedProjects = new Promise<(typeof PROJECT)[]>((resolve) => {
+      finishProjects = resolve
+    })
+    let projectReads = 0
+    let indexReads = 0
+    vi.mocked(requestFromDesktop).mockImplementation(async (command) => {
+      if (command === 'claudeListProjects')
+        return ++projectReads === 1 ? delayedProjects : [PROJECT, WORK_PROJECT]
+      if (command === 'sessionList') {
+        indexReads++
+        return structuredClone(latest)
+      }
+      if (command === 'claudeGetProjectGitBranch') return null
+      return undefined
+    })
+    vi.spyOn(claude, 'createLocalSession').mockImplementation(async (id, entry) => {
+      latest = { ...latest, [id]: entry }
+    })
+    vi.spyOn(sessionPersistence, 'update').mockResolvedValue()
+    vi.spyOn(sessionPersistence, 'flush').mockResolvedValue()
+    let oldRefresh!: Promise<void>
+    act(() => {
+      oldRefresh = result.current.refreshProjects()
+    })
+    let id!: string
+    await act(async () => {
+      id = useWorkbenchStore.getState().createDraftSession(PROJECT.id)
+      useWorkbenchStore.getState().selectSession(id)
+      await materializeUnsavedDraft(id, {
+        prompt: 'B',
+        selectedProviderId: null,
+        selectedModelId: null,
+        selectedAgent: null,
+        permissionMode: 'default',
+      })
+    })
+    await act(async () => {
+      finishProjects([PROJECT, WORK_PROJECT])
+      await oldRefresh
+    })
+    expect(indexReads).toBe(2)
+    expect(useWorkbenchStore.getState().sessions[id]).toBeDefined()
+    expect(useWorkbenchStore.getState().currentSessionId).toBe(id)
+
+    // A subsequent read must reflect another window's real deletion of B.
+    delete latest[id]
+    await act(() => result.current.refreshProjects())
+    const state = useWorkbenchStore.getState()
+    expect(state.sessions[id]).toBeUndefined()
+    expect(Object.values(state.sessionTabsByWorkspace).flat()).not.toContain(id)
+    expect(state.currentSessionId).not.toBe(id)
+  })
+
   it('keeps initial loading complete while a background refresh is pending', async () => {
     const { result } = renderHook(() => useProjects())
     await waitFor(() => expect(result.current.isLoading).toBe(false))
@@ -192,6 +263,7 @@ describe('useProjects session actions', () => {
     })
     vi.mocked(requestFromDesktop).mockImplementation(async (command) => {
       if (command === 'claudeListProjects') return projects
+      if (command === 'sessionList') return INDEX
       if (command === 'claudeListSessions') return [REMOTE_SESSION]
       if (command === 'claudeGetProjectGitBranch') return null
       return undefined
@@ -212,7 +284,7 @@ describe('useProjects session actions', () => {
     })
   })
 
-  it('renames a remote session through the SDK after the desktop request succeeds', async () => {
+  it('renames a session in the local index without changing the SDK transcript', async () => {
     const { result } = renderHook(() => useProjects())
     await waitFor(() => expect(result.current.isLoading).toBe(false))
     const session = useWorkbenchStore.getState().sessions[REMOTE_SESSION.id]
@@ -221,11 +293,11 @@ describe('useProjects session actions', () => {
     expect(result.current.renameSession).toBeTypeOf('function')
     await act(() => result.current.renameSession?.(session.id, 'Renamed session'))
 
-    expect(requestFromDesktop).toHaveBeenCalledWith('claudeRenameSession', {
-      projectId: PROJECT.id,
+    expect(requestFromDesktop).toHaveBeenCalledWith('sessionUpdate', {
       sessionId: REMOTE_SESSION.id,
-      title: 'Renamed session',
+      entry: expect.objectContaining({ title: 'Renamed session', customTitle: 'Renamed session' }),
     })
+    expect(requestFromDesktop).not.toHaveBeenCalledWith('claudeRenameSession', expect.anything())
     expect(useWorkbenchStore.getState().sessions[REMOTE_SESSION.id]?.title).toBe('Renamed session')
   })
 

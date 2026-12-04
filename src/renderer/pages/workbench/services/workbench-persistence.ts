@@ -109,10 +109,10 @@ export function startWorkbenchPersistence(options: WorkbenchPersistenceOptions =
     )
   }
 
-  const unsubscribe = useWorkbenchStore.subscribe((state) => {
+  const unsubscribe = useWorkbenchStore.subscribe((state, before) => {
     for (const [sessionId, next] of Object.entries(state.sessionActivity)) {
       const previous = previousActivity[sessionId]
-      if (previous === next) continue
+      if (state.catalogRevision !== before.catalogRevision || previous === next) continue
       // An entry that appears together with a new catalog session is a seed
       // from the session index; only transitions of sessions the runtime
       // already knew about need to be written back.

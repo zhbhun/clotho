@@ -67,8 +67,7 @@ export function saveSessionPreferences(
     // caller's context only seeds a brand-new record, so a stale in-memory
     // context (e.g. claudeSessionId still null before hydration) can never
     // overwrite fresher on-disk values.
-    projectId: current?.projectId ?? context?.projectId ?? null,
-    projectPath: current?.projectPath ?? context?.projectPath ?? null,
+    claudeProjectDir: current?.claudeProjectDir ?? `clotho-${context?.projectId ?? 'work'}`,
     claudeSessionId: current?.claudeSessionId ?? context?.claudeSessionId ?? null,
     composer: preferences,
   }))

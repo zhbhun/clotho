@@ -204,6 +204,23 @@ describe('Claude SDK runner', () => {
     expect(proxy.settingsEnv).not.toHaveBeenCalled()
   })
 
+  it('resumes in the new cwd while passing the fixed record directory only through the child environment', async () => {
+    vi.mocked(sdkQuery).mockReturnValue(createMockQuery([], { initializationResult: {} }) as never)
+    await startup({
+      options: {
+        cwd: '/new/project',
+        resume: 'existing-session',
+        claudeProjectDir: 'clotho-stable-project',
+      },
+    })
+    const options = vi.mocked(sdkQuery).mock.calls[0]?.[0].options
+    expect(options).toMatchObject({ cwd: '/new/project', resume: 'existing-session' })
+    expect(options?.env).toMatchObject({ CLAUDE_CODE_PROJECT_DIR_NAME: 'clotho-stable-project' })
+    expect(options).not.toHaveProperty('claudeProjectDir')
+    expect(options?.env?.CLAUDE_CONFIG_DIR).toBeTruthy()
+    expect(process.env.CLAUDE_CODE_PROJECT_DIR_NAME).not.toBe('clotho-stable-project')
+  })
+
   it('routes Claude models directly and custom provider models through the proxy', async () => {
     vi.mocked(sdkQuery)
       .mockReturnValueOnce(createMockQuery([]) as never)

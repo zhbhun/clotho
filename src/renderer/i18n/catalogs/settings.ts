@@ -97,14 +97,14 @@ export const settingsCatalog = {
   ),
   'settings.project.add': setting('Add project', '添加项目', '新增專案'),
   'settings.project.confirmDescription': setting(
-    'Remove “{{name}}” from the Clotho project list.',
-    '将“{{name}}”从 Clotho 项目列表中移除。',
-    '將「{{name}}」從 Clotho 專案清單中移除。',
+    'Delete “{{name}}” and its session index, drafts, and settings from Clotho.',
+    '删除 Clotho 中的“{{name}}”及其会话索引、草稿和配置。',
+    '刪除 Clotho 中的「{{name}}」及其會話索引、草稿和設定。',
   ),
   'settings.project.confirmNote': setting(
-    'Local files and Claude chats will not be deleted; add the same path again to restore it.',
-    '不会删除本地文件和 Claude 对话；重新添加同一路径即可恢复。',
-    '不會刪除本機檔案和 Claude 對話；重新新增相同路徑即可還原。',
+    'Code files and Claude chats will be kept. Adding this folder again creates a new project without restoring its previous sessions.',
+    '保留代码文件和 Claude 聊天记录。重新添加此目录将创建新项目，不会恢复之前的会话。',
+    '保留程式碼檔案和 Claude 聊天記錄。重新新增此目錄會建立新專案，不會還原先前的會話。',
   ),
   'settings.project.confirmTitle': setting('Remove project?', '移除项目？', '移除專案？'),
   'settings.project.emptyDescription': setting(

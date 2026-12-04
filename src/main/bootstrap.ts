@@ -11,7 +11,6 @@ import type { AppLogChannel } from '@/shared/logging'
 import type { AppLanguage, DesktopRPC } from '@/shared/rpc'
 import type { CommandId } from '@/shared/shortcuts'
 
-import { clothoDir } from './app-data'
 import { createAppWindows } from './app-windows'
 import { type ApplicationWindowItem, applicationMenuItems } from './application-menu'
 import { createClaudeDesktopService } from './claude-service'
@@ -22,11 +21,10 @@ import { getSkillDirectory } from './claude/agent-config/skill-directory'
 import { resetAvailableSubagents } from './claude/agent-config/supported-agents'
 import { loadAttachmentFiles } from './claude/attachments'
 import { createModelProxy } from './claude/model-proxy'
-import { ensureWorkProject } from './claude/projects'
 import { claudeRuntime } from './claude/runtime'
-import { projectIdFromPath } from './claude/sessions'
 import { createSettingsStore, defaultSettings, readSettings } from './claude/settings'
 import { attachExternalNavigation } from './external-navigation'
+import { initializeSessions } from './initialize-sessions'
 import { createFatalErrorHandler, installGlobalErrorHandlers } from './logging/global-errors'
 import { wrapRequestHandlers } from './logging/rpc'
 import {
@@ -40,12 +38,11 @@ import { menuLabels } from './menu-labels'
 import { applyNativeAppearance } from './native-appearance'
 import { openLink } from './open-link'
 import { saveImage } from './save-image'
-import { createSessionStorage } from './session-storage'
 import { createShortcutStore, readShortcutOverrides } from './shortcuts'
 import { createStorageStore, readStorage } from './storage'
 import { openTaskManager } from './task-manager'
 import { toggleMainWindowMaximize } from './window-options'
-import { sanitizeWindowsState, windowUiStateOf, withWindowUiState } from './window-state'
+import { sanitizeWindowsState, windowUiStateOf } from './window-state'
 
 const REQUEST_CHANNEL_PREFIX = 'clotho:request:'
 const MESSAGE_CHANNEL_PREFIX = 'clotho:message:'
@@ -115,13 +112,7 @@ export async function bootstrap() {
       })
     }
     const stateStore = createStorageStore(loadedStorage)
-    // The homedir-backed work project owns home-mode conversations; make sure
-    // it is registered before anything reads projects or session ownership.
-    await ensureWorkProject()
-    const sessionStorage = createSessionStorage(
-      path.join(clothoDir(), 'sessions'),
-      projectIdFromPath(os.homedir()),
-    )
+    const sessionStorage = await initializeSessions()
 
     const target = await getMainViewTarget({
       channel,
@@ -286,14 +277,7 @@ export async function bootstrap() {
       },
       modelProxy,
       settingsStore,
-      {
-        sessionOwnership: () => sessionStorage.sessionOwnership(),
-        sessionRebindProject: (ids) => sessionStorage.sessionRebindProject(ids),
-        sessionSetArchived: (params) => sessionStorage.sessionSetArchived(params),
-        sessionSetPinned: (params) => sessionStorage.sessionSetPinned(params),
-        sessionSetUnread: (params) => sessionStorage.sessionSetUnread(params),
-        sessionListFlags: () => sessionStorage.sessionListFlags(),
-      },
+      sessionStorage,
       {
         onSessionRecycled: (sessionId) => {
           appWindows.broadcast('claudeSessionRecycled', { sessionId })
@@ -301,6 +285,7 @@ export async function bootstrap() {
         onSessionRuntimeChanged: (change) => {
           appWindows.broadcast('claudeSessionRuntimeChanged', change)
         },
+        onSessionIndexChanged: () => appWindows.broadcast('catalogChanged', {}),
       },
     )
 
@@ -389,8 +374,11 @@ export async function bootstrap() {
           return project
         },
         claudeRemoveProject: async (params, sender) => {
+          const sessionIds = Object.entries(await sessionStorage.sessionList())
+            .filter(([, entry]) => entry.projectId === params.projectId)
+            .map(([id]) => id)
           await service.removeProject(params)
-          void appWindows.forgetProjectState(params.projectId)
+          await appWindows.forgetProjectState(params.projectId, sessionIds)
           appWindows.closeProjectWindow(params.projectId)
           announceCatalogChange(sender)
         },
@@ -408,9 +396,18 @@ export async function bootstrap() {
         claudeGetProjectFileOutline: (params) => service.getProjectFileOutline(params),
         claudeSetProjectLastOpened: (params) => service.setProjectLastOpened(params),
         claudeListSessions: (params) => service.listSessions(params),
-        claudeSetSessionsArchived: (params) => service.setSessionsArchived(params),
-        claudeSetSessionsPinned: (params) => service.setSessionsPinned(params),
-        claudeSetSessionsUnread: (params) => service.setSessionsUnread(params),
+        claudeSetSessionsArchived: async (params, sender) => {
+          await service.setSessionsArchived(params)
+          announceCatalogChange(sender)
+        },
+        claudeSetSessionsPinned: async (params, sender) => {
+          await service.setSessionsPinned(params)
+          announceCatalogChange(sender)
+        },
+        claudeSetSessionsUnread: async (params, sender) => {
+          await service.setSessionsUnread(params)
+          announceCatalogChange(sender)
+        },
         windowReadUiState: (_params, sender) => {
           const window = windowOf(sender)
           // A project window's workspace lives in projectState, read through
@@ -423,16 +420,7 @@ export async function bootstrap() {
         windowWriteUiState: ({ ui }, sender) => {
           const window = windowOf(sender)
           if (!window || window.kind !== 'free') return
-          return stateStore
-            .transform((current) => ({
-              ...current,
-              windowsState: withWindowUiState(
-                sanitizeWindowsState(current.windowsState),
-                window,
-                ui,
-              ),
-            }))
-            .then(() => undefined)
+          return appWindows.persistWindowUi(window.id, ui).then(() => undefined)
         },
         windowWriteProjectState: ({ ui }, sender) => {
           const window = windowOf(sender)
@@ -466,19 +454,34 @@ export async function bootstrap() {
           const ui = appWindows.projectUiOf(projectId)
           return ui ? { ui } : null
         },
+        sessionList: () => sessionStorage.sessionList(),
+        sessionCreate: async (params, sender) => {
+          if (await sessionStorage.sessionCreate(params)) announceCatalogChange(sender)
+        },
+        sessionUpdate: async (params, sender) => {
+          await sessionStorage.sessionUpdate(params)
+          announceCatalogChange(sender)
+        },
         sessionListDrafts: () => sessionStorage.sessionListDrafts(),
         sessionRead: (params) => sessionStorage.sessionRead(params),
         sessionWrite: (params) => sessionStorage.sessionWrite(params),
         sessionUpdateDraft: (params) => sessionStorage.sessionUpdateDraft(params),
         sessionCompleteDraft: (params) => sessionStorage.sessionCompleteDraft(params),
         sessionBindOwner: (params) => sessionStorage.sessionBindOwner(params),
-        sessionDelete: (params) => sessionStorage.sessionDelete(params),
+        sessionDelete: async (params, sender) => {
+          await sessionStorage.sessionDelete(params)
+          announceCatalogChange(sender)
+        },
         sessionDeleteProject: (params) => sessionStorage.sessionDeleteProject(params),
         claudeGetSessionMessages: (params) => service.getSessionMessages(params),
         claudeGetWorkflowRuns: (params) => service.getWorkflowRuns(params),
         claudeListSubagents: (params) => service.listSubagents(params),
         claudeGetSubagentMessages: (params) => service.getSubagentMessages(params),
-        claudeForkSession: (params) => service.forkSession(params),
+        claudeForkSession: async (params, sender) => {
+          const result = await service.forkSession(params)
+          announceCatalogChange(sender)
+          return result
+        },
         claudeGetSessionEditAnchor: (params) => service.getSessionEditAnchor(params),
         claudeRewindSessionFiles: (params) => service.rewindSessionFiles(params),
         claudeDropTrailingTurn: (params) => service.dropTrailingTurn(params),
@@ -490,8 +493,14 @@ export async function bootstrap() {
           announceCatalogChange(sender)
           return result
         },
-        claudeRenameSession: (params) => service.renameSession(params),
-        claudeDeleteSession: (params) => service.deleteSession(params),
+        claudeRenameSession: async (params, sender) => {
+          await service.renameSession(params)
+          announceCatalogChange(sender)
+        },
+        claudeDeleteSession: async (params, sender) => {
+          await service.deleteSession(params)
+          announceCatalogChange(sender)
+        },
         claudeRespondToolRequest: (params) => {
           service.sessionRespondTool({
             streamId: params.streamId,

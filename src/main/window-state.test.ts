@@ -25,6 +25,7 @@ import {
   withWindowProject,
   withWindowUiState,
   withoutProjectState,
+  withoutProjectWindows,
   withoutWindowEntry,
 } from './window-state'
 
@@ -434,5 +435,65 @@ describe('window state container', () => {
     const kept = withoutWindowEntry(base, 'a')
     expect(kept.openedWindows.map((entry) => entry.id)).toEqual(['b'])
     expect(kept.lastActiveWindow).toBe('b')
+  })
+})
+
+describe('deleted project state', () => {
+  test('removes the project window and workspace, and its sessions from all other workspaces', () => {
+    const frame = { x: 10, y: 20, width: 800, height: 600 }
+    const before = windowsState('project-p', [
+      { id: 'project-p', kind: 'project', projectId: 'p' },
+      { id: 'project-q', kind: 'project', projectId: 'q' },
+      freeEntry('free-a', frame, true, {
+        currentWorkspaceKey: 'project:p',
+        sessionTabsByWorkspace: {
+          'project:p': ['p1', 'unsaved-p'],
+          claude: ['p1', 'home'],
+          'project:q': ['q1', 'p2'],
+        },
+        activeSessionByWorkspace: { 'project:p': 'p1', claude: 'p1', 'project:q': 'p2' },
+      }),
+      freeEntry('free-b', frame, false, {
+        currentWorkspaceKey: 'project:q',
+        sessionTabsByWorkspace: { 'project:q': ['unsaved-p', 'q2'], claude: ['p2'] },
+        activeSessionByWorkspace: { 'project:q': 'q2', claude: 'p2' },
+      }),
+    ])
+
+    const after = withoutProjectWindows(before, 'p', ['p1', 'p2'])
+    expect(after.lastActiveWindow).toBeUndefined()
+    expect(after.openedWindows.map((entry) => entry.id)).toEqual(['project-q', 'free-a', 'free-b'])
+    expect(windowUiStateOf(after, 'free-a')).toEqual({
+      currentWorkspaceKey: 'claude',
+      sessionTabsByWorkspace: { claude: ['home'], 'project:q': ['q1'] },
+      activeSessionByWorkspace: { claude: 'home', 'project:q': 'q1' },
+    })
+    expect(windowUiStateOf(after, 'free-b')).toEqual({
+      currentWorkspaceKey: 'project:q',
+      sessionTabsByWorkspace: { 'project:q': ['q2'], claude: [] },
+      activeSessionByWorkspace: { 'project:q': 'q2', claude: null },
+    })
+    expect(after.openedWindows[1]).toMatchObject({ ui: { frame, isMaximized: true } })
+    expect(before.openedWindows).toHaveLength(4)
+  })
+
+  test('removes references from other persisted project tabs without clearing their geometry', () => {
+    const original = withProjectState(
+      withProjectState({}, 'p', { ui: { sessionIds: ['p1'], activeSessionId: 'p1' } }),
+      'q',
+      {
+        frame: { x: 30, y: 40, width: 900, height: 700 },
+        ui: { sessionIds: ['q1', 'p1'], activeSessionId: 'p1' },
+      },
+    )
+    const cleaned = withoutProjectState(original, 'p', ['p1'])
+    expect(Object.keys(cleaned)).toEqual(['q'])
+    expect(cleaned.q.ui).toEqual({
+      frame: { x: 30, y: 40, width: 900, height: 700 },
+      isMaximized: false,
+      sessionIds: ['q1'],
+      activeSessionId: 'q1',
+    })
+    expect(original.q.ui.sessionIds).toEqual(['q1', 'p1'])
   })
 })

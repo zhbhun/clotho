@@ -6,6 +6,7 @@ import type {
   DesktopRPC,
   ProjectUiState,
   WindowRefocusResult,
+  WorkbenchWindowUiState,
 } from '@/shared/rpc'
 
 import { type WebviewContextMenuLabels, textEditMenuItems } from './context-menu'
@@ -31,7 +32,9 @@ import {
   withProjectState,
   withProjectWindowEntry,
   withWindowProject,
+  withWindowUiState,
   withoutProjectState,
+  withoutProjectWindows,
   withoutWindowEntry,
 } from './window-state'
 import { createWindowStateTracker } from './window-state-tracker'
@@ -73,6 +76,7 @@ export function createAppWindows(options: AppWindowsOptions) {
   const browserWindows = new Map<string, BrowserWindow>()
   const trackers = new Map<string, ReturnType<typeof createWindowStateTracker>>()
   const closingWindows = new Set<string>()
+  const removedProjects = new Map<string, Set<string>>()
   let isQuitting = false
 
   const displays = () => ({
@@ -107,20 +111,31 @@ export function createAppWindows(options: AppWindowsOptions) {
 
   const storedWindows = () => sanitizeWindowsState(options.stateStore.get().windowsState)
   const storedProjectStates = () => sanitizeProjectStates(options.stateStore.get().projectState)
+  /** Filters delayed renderer/geometry writes after a project and its sessions were deleted. */
+  const updatedStorage = (
+    current: Record<string, unknown>,
+    transform: (docs: StorageDocs) => Partial<StorageDocs>,
+  ) => {
+    const docs: StorageDocs = {
+      windowsState: sanitizeWindowsState(current.windowsState),
+      projectState: sanitizeProjectStates(current.projectState),
+    }
+    const next = { ...docs, ...transform(docs) }
+    for (const [projectId, sessionIds] of removedProjects) {
+      const ids = [...sessionIds]
+      next.windowsState = withoutProjectWindows(next.windowsState, projectId, ids)
+      next.projectState = withoutProjectState(next.projectState, projectId, ids)
+    }
+    return {
+      ...current,
+      ...(next.windowsState ? { windowsState: next.windowsState } : {}),
+      projectState: next.projectState,
+    }
+  }
   /** One queued read-modify-write over both persisted documents. */
   const transformStorage = (transform: (docs: StorageDocs) => Partial<StorageDocs>) =>
     options.stateStore
-      .transform((current) => {
-        const next = transform({
-          windowsState: sanitizeWindowsState(current.windowsState),
-          projectState: sanitizeProjectStates(current.projectState),
-        })
-        return {
-          ...current,
-          ...(next.windowsState ? { windowsState: next.windowsState } : {}),
-          ...(next.projectState ? { projectState: next.projectState } : {}),
-        }
-      })
+      .transform((current) => updatedStorage(current, transform))
       .catch((caught) => {
         logger.error('storage.write_failed', 'Failed to save the window state', { error: caught })
       })
@@ -278,17 +293,32 @@ export function createAppWindows(options: AppWindowsOptions) {
     /** The project window's stored ui, mirrored on every workspace write. */
     projectUiOf: (projectId: string): ProjectUiState | undefined =>
       storedProjectStates()[projectId]?.ui,
+    /** Replaces a free window's workspace, filtering sessions removed in another window. */
+    persistWindowUi(windowId: string, ui: WorkbenchWindowUiState) {
+      return options.stateStore.transform((current) =>
+        updatedStorage(current, (docs) => ({
+          windowsState: withWindowUiState(docs.windowsState, { id: windowId }, ui),
+        })),
+      )
+    },
     /** Replaces one project's persisted workspace ui. */
     persistProjectUi(projectId: string, ui: ProjectUiState) {
       return transformStorage((docs) => ({
         projectState: withProjectState(docs.projectState, projectId, { ui }),
       }))
     },
-    /** Drops a project's persisted workspace (project removed). */
-    forgetProjectState(projectId: string) {
-      return transformStorage((docs) => ({
-        projectState: withoutProjectState(docs.projectState, projectId),
-      }))
+    /** Drops the project and its sessions from every persisted window/workspace. */
+    forgetProjectState(projectId: string, sessionIds: string[] = []) {
+      const removed = removedProjects.get(projectId) ?? new Set<string>()
+      for (const id of sessionIds) removed.add(id)
+      for (const id of storedProjectStates()[projectId]?.ui.sessionIds ?? []) removed.add(id)
+      for (const entry of storedWindows()?.openedWindows ?? []) {
+        if (entry.kind !== 'free') continue
+        for (const id of entry.ui.sessionTabsByWorkspace?.[`project:${projectId}`] ?? [])
+          removed.add(id)
+      }
+      removedProjects.set(projectId, removed)
+      return options.stateStore.transform((current) => updatedStorage(current, () => ({})))
     },
 
     /** Brings the last active free window to the front, creating one when none is open. */
@@ -367,6 +397,7 @@ export function createAppWindows(options: AppWindowsOptions) {
       ui: ProjectUiState | undefined,
       opener: WebContents,
     ) {
+      if (removedProjects.has(projectId)) throw new Error('Unknown project')
       const holder = registry.projectFor(projectId)
       if (holder) {
         const window = browserWindows.get(holder.id)
@@ -399,6 +430,7 @@ export function createAppWindows(options: AppWindowsOptions) {
           ...(ui ? { ui } : {}),
         }),
       }))
+      if (removedProjects.has(projectId)) return { opened: false }
       createWindow(entry)
       return { opened: true }
     },
@@ -420,6 +452,7 @@ export function createAppWindows(options: AppWindowsOptions) {
       projectId: string,
       uiForCurrent: ProjectUiState,
     ): Promise<WindowRefocusResult> {
+      if (removedProjects.has(projectId)) throw new Error('Unknown project')
       const window = registry.byWebContents(requester.id)
       if (!window || window.kind !== 'project' || !window.projectId) {
         return { outcome: 'shown-elsewhere' }

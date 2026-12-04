@@ -69,7 +69,13 @@ import type {
   WindowRefocusResult,
   WorkbenchWindowUiState,
 } from '@/shared/rpc'
-import type { DraftSession, DraftSessionIndex, LocalSession } from '@/shared/session'
+import type {
+  DraftSession,
+  DraftSessionIndex,
+  LocalSession,
+  SessionIndex,
+  SessionIndexEntry,
+} from '@/shared/session'
 
 import { isDesktopRuntime, listenDesktopEvent, requestFromDesktop } from '../desktop/client'
 
@@ -775,6 +781,30 @@ export const claude = {
 
     return requestFromDesktop('claudeListSessions', { projectId })
   },
+  async listLocalSessions(): Promise<SessionIndex> {
+    const index = isDesktopRuntime() ? await requestFromDesktop('sessionList', {}) : {}
+    if (import.meta.env.DEV) {
+      const mock = await import('./mock')
+      for (const session of mock.MOCK_SESSIONS) {
+        index[session.meta.id] = {
+          projectId: mock.MOCK_PROJECT_ID,
+          title: session.meta.title,
+          isDraft: false,
+          createdAt: session.meta.created_at * 1000,
+          updatedAt: (session.meta.updated_at ?? session.meta.created_at) * 1000,
+        }
+      }
+    }
+    return index
+  },
+  async createLocalSession(sessionId: string, entry: SessionIndexEntry): Promise<void> {
+    if (!isDesktopRuntime()) return
+    return requestFromDesktop('sessionCreate', { sessionId, entry })
+  },
+  async updateLocalSession(sessionId: string, entry: Partial<SessionIndexEntry>): Promise<void> {
+    if (!isDesktopRuntime()) return
+    return requestFromDesktop('sessionUpdate', { sessionId, entry })
+  },
   async listDraftSessions(): Promise<DraftSessionIndex> {
     if (!isTauriRuntime()) return {}
     return requestFromDesktop('sessionListDrafts', {})
@@ -807,9 +837,9 @@ export const claude = {
     if (!isTauriRuntime()) return
     return requestFromDesktop('sessionBindOwner', params)
   },
-  async deleteLocalSession(sessionId: string): Promise<void> {
+  async deleteLocalSession(sessionId: string, reusable = false): Promise<void> {
     if (!isTauriRuntime()) return
-    return requestFromDesktop('sessionDelete', { sessionId })
+    return requestFromDesktop('sessionDelete', { sessionId, ...(reusable ? { reusable } : {}) })
   },
   async deleteLocalProjectSessions(projectId: string): Promise<void> {
     if (!isTauriRuntime()) return

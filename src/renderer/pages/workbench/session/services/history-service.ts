@@ -270,7 +270,7 @@ export class HistoryService {
     const context = this.controller.contextStore.getState()
     if (!context.claudeSessionId) return
     const history = await this.controller.claudeService.loadSessionHistory(
-      context.claudeSessionId,
+      context.isMockProject ? context.claudeSessionId : context.sessionId,
       context.projectId ?? '',
     )
     if (this.controller.isDisposed) return

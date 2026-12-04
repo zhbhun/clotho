@@ -54,6 +54,61 @@ describe('useWorkbenchStore', () => {
     useWorkbenchStore.getState().reset()
   })
 
+  it('loads owned session metadata without requiring SDK identity and follows the current project path', () => {
+    useWorkbenchStore.getState().replaceCatalog({
+      projects: [{ ...PROJECT, path: '/Users/me/moved-project' }],
+      sessions: {},
+      branches: {},
+      index: {
+        local: {
+          projectId: PROJECT.id,
+          title: 'Owned history',
+          isDraft: false,
+          createdAt: 1000,
+          updatedAt: 2000,
+          pinnedAt: 3000,
+        },
+      },
+    })
+    expect(useWorkbenchStore.getState().sessions.local).toMatchObject({
+      id: 'local',
+      project_id: PROJECT.id,
+      project_path: '/Users/me/moved-project',
+      claudeSessionId: null,
+      title: 'Owned history',
+      created_at: 1,
+      updated_at: 2,
+      pinned_at: 3,
+    })
+  })
+
+  it('drops a removed project and all its local cards when another window refreshes the index', () => {
+    useWorkbenchStore.getState().replaceCatalog({
+      projects: [PROJECT],
+      sessions: {},
+      branches: {},
+      index: {
+        local: {
+          projectId: PROJECT.id,
+          title: 'Owned',
+          createdAt: 1000,
+          updatedAt: 1000,
+          isDraft: false,
+        },
+      },
+    })
+    useWorkbenchStore.getState().selectSession('local')
+    const draftId = useWorkbenchStore.getState().createDraftSession(PROJECT.id)
+    useWorkbenchStore
+      .getState()
+      .replaceCatalog({ projects: [], sessions: {}, branches: {}, index: {} })
+    const state = useWorkbenchStore.getState()
+    expect(state.sessions.local).toBeUndefined()
+    expect(state.sessions[draftId]).toBeUndefined()
+    expect(state.currentSessionId).toBeNull()
+    expect(state.sessionTabsByWorkspace).toEqual({})
+  })
+
   it('normalizes projects and sessions while keeping selection in one global store', () => {
     loadCatalog()
     useWorkbenchStore.getState().selectSession(REMOTE_SESSION.id)
@@ -311,7 +366,6 @@ describe('useWorkbenchStore', () => {
           createdAt: 1,
           updatedAt: 2,
           projectId: PROJECT.id,
-          projectPath: PROJECT.path,
         },
       },
     })

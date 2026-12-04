@@ -109,7 +109,9 @@ function sessionControllerProps(props: SessionAreaProps) {
     : undefined
   const project = selectedSession ? sessionProject : selectedProject
   return {
-    claudeSessionId: selectedSession?.claudeSessionId ?? null,
+    claudeSessionId:
+      selectedSession?.claudeSessionId ??
+      (props.isMockProject ? (selectedSession?.id ?? null) : null),
     isHomeMode: selectedSession ? !selectedSession.project_id : props.projectMode === 'home',
     isMockProject: props.isMockProject,
     projectId: selectedSession ? selectedSession.project_id || null : selectedProject?.id || null,
@@ -371,7 +373,9 @@ function SessionAreaContent({
   const projectPath = activeProject?.path ?? selectedSession?.project_path
   const { activeMessages, activeViewKey, subagentView, workflowGroups, workflowView } =
     useSessionAgents({
-      claudeSessionId: selectedSession?.claudeSessionId ?? undefined,
+      claudeSessionId:
+        selectedSession?.claudeSessionId ?? (isMockProject ? selectedSession?.id : undefined),
+      sessionId: selectedSession?.claudeSessionId ? selectedSession.id : undefined,
       isActive: Boolean(selectedSession),
       isMockProject,
       messages,

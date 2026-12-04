@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClaudeAttachment } from '@/shared/rpc'
+import type { LocalSession } from '@/shared/session'
 
 import type {
   ClaudeContextUsageSnapshot,
@@ -15,8 +16,11 @@ import type {
   ClaudeToolRequest,
   ModelProvider,
 } from '../../../services/claude/claude'
+import { claude } from '../../../services/claude/claude'
 import { createModelConfigurationStore } from '../../../stores/model-configuration-store'
+import { sessionPersistence } from '../services/session-persistence'
 import { createSessionPersistence } from '../services/session-persistence'
+import { useWorkbenchStore } from '../stores/workbench-store'
 import { createSessionController } from './session-controller'
 import type { SessionControllerOptions } from './session-types'
 import { initialUsageState } from './stores/usage-store'
@@ -283,6 +287,21 @@ afterEach(() => {
 })
 
 describe('SessionController', () => {
+  it('reloads project commands using the current directory after a project move', async () => {
+    const client = createClient()
+    const options = { ...createOptions('local:moved-project'), client }
+    const controller = createSessionController(options)
+    controllers.push(controller)
+    await controller.initialize()
+    controller.syncOptions({ ...options, projectPath: '/Users/me/moved-project' })
+    expect(client.startup).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({ cwd: '/Users/me/moved-project' }),
+      }),
+    )
+    expect(controller.contextStore.getState().projectId).toBe('project-1')
+  })
+
   it('does not notify conversation subscribers for replayed transcript entries', () => {
     // Stream notifications are frame-batched; flushing rAF synchronously keeps
     // this dedup assertion deterministic.
@@ -567,7 +586,7 @@ describe('SessionController', () => {
 
   it('keeps the pending message queued when the turn fails', async () => {
     const client = createClient()
-    const failing = createFailingStream(new Error('Query died'))
+    const failing = createManualStream()
     client.openSessionStream.mockReturnValue(failing.stream as never)
     const store = trackedStore({ ...createOptions('local:pending-failure'), client })
     store.getState().setSelectedProviderModel('zhipu', 'glm-5.2')
@@ -577,6 +596,7 @@ describe('SessionController', () => {
 
     store.getState().setPrompt('Second question')
     store.getState().queuePendingMessage()
+    failing.fail(new Error('Query died'))
     await sending
 
     expect(store.getState().pendingMessage).toEqual({ prompt: 'Second question', attachments: [] })
@@ -851,8 +871,7 @@ describe('SessionController', () => {
 
     expect(persistence.get('local:usage-associations')).toMatchObject({
       id: 'local:usage-associations',
-      projectId: 'project-1',
-      projectPath: '/Users/me/project',
+      claudeProjectDir: 'clotho-project-1',
       claudeSessionId: 'claude-A',
     })
   })
@@ -946,7 +965,7 @@ describe('SessionController', () => {
 
     expect(client.sampleContextUsage).toHaveBeenCalledTimes(1)
     expect(client.sampleContextUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: 'claude-A', cwd: '/Users/me/project' }),
+      expect.objectContaining({ sessionId: 'local:usage-idle', cwd: '/Users/me/project' }),
     )
     expect(controller.usageStore.getState().isSampling).toBe(false)
     expect(controller.usageStore.getState().snapshot).toEqual(snapshot)
@@ -988,6 +1007,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('plan something')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     controlled.emitRequest({
       kind: 'permission',
       toolUseId: 'plan-tool',
@@ -1021,6 +1041,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('plan something')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     controlled.emitRequest({
       kind: 'permission',
       toolUseId: 'plan-tool',
@@ -1054,6 +1075,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('plan something')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     controlled.emitRequest({
       kind: 'permission',
       toolUseId: 'bash-tool',
@@ -1085,6 +1107,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('plan something')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     controlled.emitRequest({
       kind: 'permission',
       toolUseId: 'plan-tool',
@@ -1194,7 +1217,7 @@ describe('SessionController', () => {
     await store.getState().initialize()
     await store.getState().initialize()
 
-    expect(client.loadSessionHistory).toHaveBeenCalledWith('claude-existing-id', 'project-1')
+    expect(client.loadSessionHistory).toHaveBeenCalledWith('local:stable-id', 'project-1')
     expect(client.loadSessionHistory).toHaveBeenCalledTimes(1)
     expect(client.startup).toHaveBeenCalledWith({
       options: {
@@ -1230,6 +1253,171 @@ describe('SessionController', () => {
       }),
       initializeTimeoutMs: 60_000,
     })
+  })
+
+  it.each([false, true])(
+    'waits for the session file before sending (initialization started: %s)',
+    async (initializeFirst) => {
+      let resolveFile!: (file: LocalSession) => void
+      const file = new Promise<LocalSession>((resolve) => {
+        resolveFile = resolve
+      })
+      let resolveHistory!: (entries: unknown[]) => void
+      const history = new Promise<unknown[]>((resolve) => {
+        resolveHistory = resolve
+      })
+      const readLocalSession = vi.fn(() => file)
+      const persistence = createSessionPersistence({
+        readLocalSession,
+        writeLocalSession: vi.fn(async () => {}),
+        deleteLocalSession: vi.fn(async () => {}),
+      })
+      const client = createClient()
+      client.loadSessionHistory.mockReturnValue(history as never)
+      client.startup.mockReturnValue(new Promise(() => {}))
+      client.openSessionStream.mockReturnValue(createSuccessfulStream().stream as never)
+      const store = trackedStore({
+        ...createOptions('local:file-gated-send'),
+        client,
+        persistence,
+      })
+      if (initializeFirst) void store.getState().initialize()
+      store.getState().setSelectedProviderModel('zhipu', 'glm-5.2')
+      store.getState().setPrompt('My new input')
+      const sending = store.getState().sendPrompt()
+      expect(store.getState().sendPrompt()).toBe(sending)
+
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(readLocalSession).toHaveBeenCalledOnce()
+      expect(client.openSessionStream).not.toHaveBeenCalled()
+      expect(client.loadSessionHistory).not.toHaveBeenCalled()
+      expect(store.getState()).toMatchObject({ isSubmitting: true, prompt: 'My new input' })
+
+      resolveFile({
+        claudeSessionId: 'claude-existing-id',
+        claudeProjectDir: 'clotho-project-1',
+        input: {
+          prompt: 'Saved old input',
+          attachments: [],
+          model: null,
+          permissionMode: 'default',
+          agent: null,
+        },
+      })
+      await vi.waitFor(() => expect(client.loadSessionHistory).toHaveBeenCalledOnce())
+      expect(client.openSessionStream).not.toHaveBeenCalled()
+      expect(store.getState()).toMatchObject({
+        claudeSessionId: 'claude-existing-id',
+        isHistoryLoading: true,
+        prompt: 'My new input',
+      })
+
+      resolveHistory([userHistoryMessage('An earlier question')])
+      await sending
+      expect(client.openSessionStream).toHaveBeenCalledOnce()
+      expect(client.openSessionStream).toHaveBeenCalledWith(
+        expect.objectContaining({ claudeSessionId: 'claude-existing-id' }),
+      )
+      expect(client.openSessionStream).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          options: expect.objectContaining({ sessionId: expect.anything() }),
+        }),
+      )
+      persistence.close()
+    },
+  )
+
+  it('preserves the input and skips sending when the session file cannot be read', async () => {
+    const persistence = createSessionPersistence({
+      readLocalSession: vi.fn(async () => {
+        throw new Error('Session file unavailable')
+      }),
+      writeLocalSession: vi.fn(async () => {}),
+      deleteLocalSession: vi.fn(async () => {}),
+    })
+    const client = createClient()
+    const controller = createSessionController({
+      ...createOptions('local:file-failure'),
+      persistence,
+      client,
+    })
+    controllers.push(controller)
+    // Seed the composer without also scheduling a persistence write.
+    controller.composerStore.setState({
+      prompt: 'Keep this input',
+      selectedProviderId: 'zhipu',
+      selectedModelId: 'glm-5.2',
+    })
+    await controller.sendPrompt()
+    expect(client.openSessionStream).not.toHaveBeenCalled()
+    expect(client.loadSessionHistory).not.toHaveBeenCalled()
+    expect({
+      ...controller.composerStore.getState(),
+      ...controller.runtimeStore.getState(),
+    }).toMatchObject({
+      prompt: 'Keep this input',
+      isSubmitting: false,
+      runtimeError: {
+        kind: 'session-initialize',
+        message: expect.stringContaining('Session file unavailable'),
+      },
+    })
+    persistence.close()
+  })
+
+  it('keeps input and reports an initial save failure without starting a query, then retries', async () => {
+    useWorkbenchStore.getState().replaceCatalog({
+      projects: [{ id: 'project-1', path: '/Users/me/project', sessions: [], created_at: 1 }],
+      sessions: {},
+      branches: {},
+      index: {},
+    })
+    const id = useWorkbenchStore.getState().createDraftSession('project-1')
+    const index = vi
+      .spyOn(claude, 'createLocalSession')
+      .mockRejectedValueOnce(new Error('Storage unavailable'))
+      .mockResolvedValue()
+    const file = vi.spyOn(sessionPersistence, 'update').mockResolvedValue()
+    const flush = vi.spyOn(sessionPersistence, 'flush').mockResolvedValue()
+    const persistence = createSessionPersistence({
+      readLocalSession: async () => null,
+      writeLocalSession: async () => {},
+      deleteLocalSession: async () => {},
+    })
+    const client = createClient()
+    client.openSessionStream.mockReturnValue(createSuccessfulStream().stream as never)
+    const controller = createSessionController({ ...createOptions(id), persistence, client })
+    controllers.push(controller)
+    controller.composerStore.setState({
+      prompt: 'Keep my input',
+      attachments: [{ name: 'draft.txt', path: '/draft.txt' }],
+      selectedProviderId: 'zhipu',
+      selectedModelId: 'glm-5.2',
+    })
+    try {
+      await controller.sendPrompt()
+      expect(client.openSessionStream).not.toHaveBeenCalled()
+      expect(client.prepareAttachments).not.toHaveBeenCalled()
+      expect(controller.composerStore.getState()).toMatchObject({
+        prompt: 'Keep my input',
+        attachments: [{ name: 'draft.txt', path: '/draft.txt' }],
+      })
+      expect(controller.runtimeStore.getState()).toMatchObject({
+        isSubmitting: false,
+        isStreaming: false,
+        runtimeError: { kind: 'message-send', message: 'Storage unavailable' },
+      })
+      await controller.sendPrompt()
+      expect(index).toHaveBeenCalledTimes(2)
+      expect(client.openSessionStream).toHaveBeenCalledOnce()
+      expect(controller.runtimeStore.getState().runtimeError).toBeNull()
+    } finally {
+      index.mockRestore()
+      file.mockRestore()
+      flush.mockRestore()
+      persistence.close()
+      useWorkbenchStore.getState().reset()
+    }
   })
 
   it('waits for history but not catalog initialization before starting a send', async () => {
@@ -1614,6 +1802,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('/usage')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().messageIds).toHaveLength(1))
 
     expect(Object.values(store.getState().messages)).toMatchObject([
       { id: expect.stringMatching(/^local-user-/), role: 'user', content: '/usage' },
@@ -2319,6 +2508,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('Continue')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(controlled.pushes).toHaveLength(1))
     const clientUserUuid = controlled.pushes[0]!.userMessageUuid
     controlled.emit({
       type: 'assistant',
@@ -2649,6 +2839,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('continue')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     interactive.emit(userHistoryMessage('continue'))
     interactive.emitRequest({ kind: 'ask', toolUseId: 'ask-1', toolName: 'AskUserQuestion' })
     interactive.emitRequest({ kind: 'permission', toolUseId: 'permission-1', toolName: 'Write' })
@@ -2687,6 +2878,7 @@ describe('SessionController', () => {
     store.getState().setPrompt('continue')
 
     const sending = store.getState().sendPrompt()
+    await vi.waitFor(() => expect(store.getState().isStreaming).toBe(true))
     interactive.emitRequest({ kind: 'ask', toolUseId: 'ask-1', toolName: 'AskUserQuestion' })
 
     await expect(
@@ -3372,12 +3564,12 @@ describe('SessionController', () => {
     ).resolves.toEqual({ status: 'sent' })
 
     expect(client.getSessionEditAnchor).toHaveBeenCalledWith({
-      sessionId: 'same-session',
+      sessionId: 'local:historical-edit',
       projectId: 'project-1',
       messageId: 'target-user-uuid',
     })
     expect(client.rewindSessionFiles).toHaveBeenCalledWith({
-      sessionId: 'same-session',
+      sessionId: 'local:historical-edit',
       projectId: 'project-1',
       userMessageId: 'target-user-uuid',
       dryRun: true,
@@ -3569,7 +3761,7 @@ describe('SessionController', () => {
       ),
     ).resolves.toBe(true)
     expect(client.rewindSessionFiles).toHaveBeenLastCalledWith({
-      sessionId: 'same-session',
+      sessionId: 'local:historical-revert',
       projectId: 'project-1',
       userMessageId: 'target-user-uuid',
       dryRun: false,
@@ -3612,7 +3804,7 @@ describe('SessionController', () => {
     ).resolves.toEqual({ status: 'sent' })
     expect(client.rewindSessionFiles).toHaveBeenCalledTimes(1)
     expect(client.rewindSessionFiles).toHaveBeenLastCalledWith({
-      sessionId: 'same-session',
+      sessionId: 'local:historical-no-checkpoint',
       projectId: 'project-1',
       userMessageId: 'target-user-uuid',
       dryRun: true,
